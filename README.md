@@ -4,7 +4,7 @@ Arch Linux ARM and Hyprland on a phone, with its own touch interface, its own ke
 
 ![An illustration of the Nothing Phone (3a) turning around and showing Nexus-OS](docs/images/nothing-phone-3a.gif)
 
-> **Work in progress, for one phone model.** There is no installer yet. What is here is the source of the packages that run on the developer's own phone. Flashing a phone can make it unusable: read [Safety](#safety) first.
+> **Work in progress, for one phone model.** It is installed in the phone's own storage and starts without a computer, see [Installing](#installing). A ready image for other people is not published yet. Flashing a phone can make it unusable: read [Safety](#safety) first.
 
 ## The phone
 
@@ -42,10 +42,10 @@ The PERF_GUARD, FAULT_GUARD and Files pictures show made-up test data.
 | Works | Partly | Not yet |
 |---|---|---|
 | Screen at 120 Hz, touch, graphics | Calls and SMS: work, still being tested | Fingerprint reader |
-| Wi-Fi, Bluetooth, mobile data | Cameras: work, slow in places | An installer |
-| Sound, microphones, vibration | Charging: works, slower than it should be | Own phone, messages and contacts apps |
-| Sleep and wake | Video chip: VP9 and H.264, new kernel only | Settings app, double-tap to wake |
-| Android apps through Waydroid | | |
+| Installed on the phone, starts by itself in about 11 seconds | Cameras: work, slow in places | A ready image to download |
+| Wi-Fi, Bluetooth, mobile data | Charging: works, slower than it should be | Own phone, messages and contacts apps |
+| Sound, microphones, vibration | Video chip: VP9 and H.264, new kernel only | Settings app, double-tap to wake |
+| Sleep and wake, Android apps through Waydroid | | |
 
 ## What is in here
 
@@ -62,7 +62,14 @@ The PERF_GUARD, FAULT_GUARD and Files pictures show made-up test data.
 | [`packages/nexus-waydroid`](packages/nexus-waydroid) | Keeps Android apps away from storage and cameras |
 | [`packages/obsidian-bin`](packages/obsidian-bin) | Obsidian, packed from its official build |
 | [`tools`](tools) | `repack`, `rehearse` and a memory speed test |
+| [`docs/INSTALL.md`](docs/INSTALL.md) | How the phone was installed, step by step |
 | [`docs/images`](docs/images) | The pictures on this page |
+
+## Installing
+
+Nexus-OS lives on slot B, next to the original Android system on slot A. The install goes in eight checked steps: full backup, slot check, image build, system, trial start from the computer, writing `boot_b`, marking the slot, and a restart without the cable. All eight passed on the test phone on 27 and 28 December 2026.
+
+[The whole procedure](docs/INSTALL.md)
 
 ## Building
 
