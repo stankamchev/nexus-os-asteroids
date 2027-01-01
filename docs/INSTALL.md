@@ -33,7 +33,7 @@ Each step has to pass before the next one. Every step that writes needs the owne
 
 All steps passed. The first full desktop ran on 27 December 2026, about seven hours after the work started. Since 28 December the phone starts from its own storage in about 11 seconds. Slot A and the modem's calibration data were unchanged afterwards.
 
-The Nexus-OS packages were then installed on that system and replaced its first interface. The newer kernel in this repository has so far been started from the computer (step 8) and is not written to the phone yet.
+The Nexus-OS packages were then installed on that system and replaced its first interface. Since 1 January 2027 the kernel from this repository is the one in `boot_b`.
 
 ## Going back
 
