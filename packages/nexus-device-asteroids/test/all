@@ -1,0 +1,140 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+
+sh -n reboot
+sh -n omacam
+sh -n asteroids-wlan-mac
+sh -n asteroids-bt-addr
+sh -n asteroids-modem
+sh -n asteroids-imsd-launch
+sh -n asteroids-rtc
+sh -n asteroids-camera-power
+# Camera regulator retry: no-op when bound, gives up cleanly when never bound.
+t=$(mktemp -d)
+mkdir -p "$t/devices/0-0035" "$t/devices/0-0061" "$t/devices/0-0042" "$t/drivers/wl28681"
+echo wl28681 > "$t/devices/0-0035/name"; echo wl28681 > "$t/devices/0-0061/name"
+echo fsa4480 > "$t/devices/0-0042/name"
+touch "$t/devices/0-0061/driver" "$t/drivers/wl28681/bind"
+! ASTEROIDS_I2C_SYSFS="$t" ASTEROIDS_CAMERA_TRIES=2 ASTEROIDS_CAMERA_DELAY=0 ./asteroids-camera-power 2>/dev/null
+[ "$(cat "$t/drivers/wl28681/bind")" = 0-0035 ]
+: > "$t/drivers/wl28681/bind"; touch "$t/devices/0-0035/driver"
+ASTEROIDS_I2C_SYSFS="$t" ASTEROIDS_CAMERA_TRIES=1 ./asteroids-camera-power
+[ ! -s "$t/drivers/wl28681/bind" ]
+rm -rf "$t"
+sh -n nexus-asteroids-nfc
+sh -n nexus-asteroids-ims-sleep
+sh -n nexus-asteroids-wifi
+sh -n 90-asteroids-imsd
+bash -n asteroids-hyprland-watchdog
+bash -n gnss/nexus-gnss
+sh -n uwsm/env.d/20-nexus-asteroids-graphics
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-call-audio
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' gnss/sm7635-gnss-nmea
+bash -n PKGBUILD
+
+# Verify required files and non-empty version
+ver=$(cat version)
+[ -n "$ver" ]
+for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-addr \
+         20-usb-gadget.network 10-nexus-usb.conf \
+         10-nexus-wifi-powersave.conf sshd-nexus.conf sshd.sysusers \
+         10-nexus-storage.rules \
+         60-asteroids-dma-heap.rules 10-asteroids-camera.conf omacam \
+         echo-cancel.conf nexus-asteroids-echo-cancel.service \
+         asteroids-call-audio nexus-asteroids-call-audio.service \
+         gnss/nexus-gnss gnss/sm7635-gnss-nmea \
+         gnss/nexus-gnss-nmea.socket gnss/nexus-gnss-nmea.service \
+         gnss/nexus-gnss-force.service gnss/nexus-gnss-location@.service \
+         gnss/nexus-geoclue-agent.service gnss/50-nexus-gnss.rules \
+         gnss/90-nexus-gnss.conf \
+         72-nexus-feedbackd.rules \
+         79-asteroids-iio-sensor-proxy.rules 10-asteroids-hexagonrpcd.conf \
+         10-asteroids-sensors.conf \
+         uwsm/env.d/20-nexus-asteroids-graphics \
+         80-asteroids-gpu.rules 80-asteroids-ufs-pm.rules \
+         10-nexus-sleep.conf \
+         nexus-asteroids-nfc nexus-asteroids-ims-sleep \
+         nexus-asteroids-wifi \
+         90-asteroids-imsd \
+         90-asteroids-wlan-mac.rules \
+         90-asteroids-bt-addr.rules nexus-bt-addr@.service \
+         90-asteroids-rtc.rules asteroids-rtc \
+         nexus-asteroids-rtc-restore.service \
+         nexus-asteroids-rtc-save.service \
+         nexus-asteroids-rtc-save.timer \
+         asteroids-modem asteroids-imsd-launch \
+         nexus-asteroids-rmtfs.service \
+         nexus-asteroids-tqftpserv.service nexus-asteroids-modem.service \
+         nexus-asteroids-ims-pdn.service 10-asteroids-imsd.conf \
+         10-asteroids-call-audio.conf \
+         asteroids-sms-watch nexus-asteroids-sms-watch.service \
+         10-asteroids-modemmanager.conf \
+         asteroids-hyprland-watchdog 60-asteroids-recovery.conf \
+         Nothing-Phone-3a-tplg.conf \
+         ucm2/conf.d/milos/Nothing-Phone-3a.conf \
+         ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf \
+         50-asteroids-modules.conf asteroids-camera-power \
+         nexus-asteroids-camera-power.service; do
+  [ -r "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+grep -qx 'export GSK_RENDERER=vulkan' uwsm/env.d/20-nexus-asteroids-graphics
+grep -qx 'export QSG_RHI_BACKEND=vulkan' uwsm/env.d/20-nexus-asteroids-graphics
+grep -q -- '--use-angle=vulkan' uwsm/env.d/20-nexus-asteroids-graphics
+grep -q -- '--disable-background-media-suspend' uwsm/env.d/20-nexus-asteroids-graphics
+grep -q -- '--test-quick-suspend-resume' 10-asteroids-modemmanager.conf
+grep -q 'asteroids-hyprland-watchdog' 60-asteroids-recovery.conf
+! grep -q 'FD_MESA_DEBUG=gmem' uwsm/env.d/20-nexus-asteroids-graphics
+grep -q 'ATTR{polling_interval}="10"' 80-asteroids-gpu.rules
+grep -q 'KERNEL=="890000.serial", ATTR{power/control}="auto"' 80-asteroids-gpu.rules
+grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/nexus/modem-efs' nexus-asteroids-rmtfs.service
+! grep -q -- ' -P' nexus-asteroids-rmtfs.service
+! grep -q '^ExecStop=' nexus-asteroids-modem.service
+grep -qx 'ConditionPathExists=/etc/nexus/ims.enable' nexus-asteroids-ims-pdn.service
+grep -qx 'ConditionPathExists=/etc/nexus/ims.enable' 10-asteroids-imsd.conf
+grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' nexus-asteroids-ims-pdn.service
+grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' 10-asteroids-imsd.conf
+grep -qx 'ExecStart=/usr/lib/nexus/asteroids-imsd-launch' 10-asteroids-imsd.conf
+! grep -q '^WantedBy=' nexus-asteroids-ims-pdn.service
+! grep -qE '^[^#]*/dev/rtc' asteroids-rtc
+grep -qx 'SuspendState=freeze' 10-nexus-sleep.conf
+grep -qx 'MemorySleepMode=s2idle' 10-nexus-sleep.conf
+grep -qx 'AllowHibernation=no' 10-nexus-sleep.conf
+grep -q 'ATTR{spm_lvl}="5"' 80-asteroids-ufs-pm.rules
+grep -qx 'Environment="OMATEL_CALL_PROFILE=HiFi (Earpiece, Mic)"' 10-asteroids-call-audio.conf
+grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 4096" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q 'SectionDevice\."Earpiece"' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "Left Amp Switch' 0" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "Right Amp Mode' Receiver" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 6144" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "ADC1 Switch' 0" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "TX SMIC MUX0' SWR_MIC4" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+! grep -q 'PlaybackMixerElem' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q 'priority.session = 1900' echo-cancel.conf
+grep -q 'alsa_input.platform-sound.HiFi__Mic__source' echo-cancel.conf
+# The filter opens the microphone with every sound: never for good, only in a call.
+! grep -q 'pipewire.conf.d' PKGBUILD
+! grep -q 'WantedBy=' nexus-asteroids-echo-cancel.service
+grep -q 'ECHO_UNIT = "nexus-asteroids-echo-cancel.service"' asteroids-call-audio
+grep -q 'org.mobian_project.CallAudio' asteroids-call-audio
+grep -q 'ims_link_up' nexus-asteroids-ims-sleep
+
+# Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)
+if [ "$(uname -m)" = "aarch64" ] && command -v gcc >/dev/null 2>&1; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz -o "$tmp/reboot-to" reboot-to.c
+  echo "ok - reboot-to compiled natively on aarch64"
+fi
+
+# Only omatel's D-Bus API may use the old name.
+if grep -rniI omamobile . --exclude-dir=pkg --exclude-dir=src --exclude=README.md --exclude=all \
+    --exclude=LICENSE | grep -vE 'org[./]omamobile'; then
+  echo "old name left in sources" >&2; exit 1
+fi
+
+echo "ok - nexus-device-asteroids scripts, rules, and packaging"

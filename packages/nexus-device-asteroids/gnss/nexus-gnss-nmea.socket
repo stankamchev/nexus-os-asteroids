@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nexus-OS GNSS NMEA socket (location on demand)
+
+[Socket]
+ListenStream=/run/nexus-gnss/nmea.sock
+SocketMode=0666
+DirectoryMode=0755
+Service=nexus-gnss-nmea.service
+
+[Install]
+WantedBy=sockets.target

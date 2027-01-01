@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nexus-OS GNSS, kept running
+Wants=nexus-gnss-nmea.service
+After=nexus-gnss-nmea.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /run/nexus-gnss && touch /run/nexus-gnss/pinned'
+ExecStop=/bin/rm -f /run/nexus-gnss/pinned

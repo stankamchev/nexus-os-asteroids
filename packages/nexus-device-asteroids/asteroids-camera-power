@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Retry the WL28681 camera regulators if their only probe at boot timed out.
+# One lost I2C reply (-110) otherwise leaves every camera sensor waiting for
+# its supply until the next restart, because the kernel does not probe again.
+# Does nothing when both chips are already bound.
+set -u
+
+SYS=${ASTEROIDS_I2C_SYSFS:-/sys/bus/i2c}
+DRV=$SYS/drivers/wl28681
+TRIES=${ASTEROIDS_CAMERA_TRIES:-20}
+DELAY=${ASTEROIDS_CAMERA_DELAY:-0.5}
+
+unbound() {
+  for d in "$SYS"/devices/*; do
+    [ "$(cat "$d/name" 2>/dev/null)" = wl28681 ] || continue
+    [ -e "$d/driver" ] || echo "${d##*/}"
+  done
+}
+
+retried=""
+i=0
+while [ "$i" -lt "$TRIES" ]; do
+  i=$((i + 1))
+  if [ -d "$DRV" ]; then
+    left=$(unbound)
+    if [ -z "$left" ]; then
+      [ -z "$retried" ] || echo "asteroids-camera-power: recovered$retried"
+      exit 0
+    fi
+    for dev in $left; do
+      # Waits for a probe already running; fails harmlessly if that one won.
+      printf '%s' "$dev" > "$DRV/bind" 2>/dev/null || true
+      case "$retried" in *" $dev"*) ;; *) retried="$retried $dev" ;; esac
+    done
+  fi
+  sleep "$DELAY"
+done
+echo "asteroids-camera-power: camera regulators not ready: $(unbound | xargs)" >&2
+exit 1

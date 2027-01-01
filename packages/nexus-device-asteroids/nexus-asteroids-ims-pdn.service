@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Manual on-demand IMS PDN bearer helper for Nothing Phone (3a)
+# (asteroids / SM7635). Boot-time VoLTE runs ims-pdn-up.sh asynchronously
+# inside imsd.service via asteroids-imsd-launch so a locked SIM never stalls
+# multi-user.target or leaves a failed unit.
+[Unit]
+Description=Nothing Phone (3a) IMS PDN (ims bearer) manual helper
+ConditionPathExists=/etc/nexus/ims.enable
+Wants=ModemManager.service nexus-asteroids-modem.service
+After=ModemManager.service nexus-asteroids-modem.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6
+ExecStart=/usr/libexec/ims-pdn-up.sh
+TimeoutStartSec=900

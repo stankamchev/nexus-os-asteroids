@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Lightweight org.mobian_project.CallAudio daemon for Nothing Phone (3a).
+
+Implements the D-Bus surface that omatel-agent uses for in-call speakerphone
+and microphone mute routing, backed by PipeWire/ALSA UCM2 profile switching
+(HiFi (Earpiece, Mic) <-> HiFi (Mic, Speaker)) and wpctl source mute so both
+the internal Echo-Cancelled Microphone and Bluetooth HFP headsets work.
+"""
+
+import logging
+import signal
+import subprocess
+import sys
+
+import dbus
+import dbus.mainloop.glib
+import dbus.service
+from gi.repository import GLib
+
+BUS_NAME = "org.mobian_project.CallAudio"
+OBJ_PATH = "/org/mobian_project/CallAudio"
+IFACE = "org.mobian_project.CallAudio"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
+CARD_NAME = "alsa_card.platform-sound"
+EARPIECE_PROFILE = "HiFi (Earpiece, Mic)"
+SPEAKER_PROFILE = "HiFi (Mic, Speaker)"
+
+ECHO_UNIT = "nexus-asteroids-echo-cancel.service"
+ECHO_SOURCE = "echo-cancel-source"
+
+MODE_DEFAULT = 0
+MODE_CALL = 1
+
+SPEAKER_OFF = 0
+SPEAKER_ON = 1
+
+MIC_OFF = 0
+MIC_ON = 1
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="asteroids-call-audio: %(message)s",
+)
+log = logging.getLogger("asteroids-call-audio")
+
+
+def _run(cmd):
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            log.warning("%s failed (%d): %s", " ".join(cmd), res.returncode, res.stderr.strip())
+            return False
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("%s error: %s", " ".join(cmd), exc)
+        return False
+
+
+def _set_card_profile(profile):
+    return _run(["pactl", "set-card-profile", CARD_NAME, profile])
+
+
+def _set_mic_mute(mute):
+    val = "1" if mute else "0"
+    ok = _run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", val])
+    return ok
+
+
+def _echo_filter(on):
+    """The filter opens the microphone with every sound, so it lives for a call only."""
+    return _run(["systemctl", "--user", "--no-block", "start" if on else "stop", ECHO_UNIT])
+
+
+def _echo_ready():
+    try:
+        out = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=2, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(line.split("\t")[1:2] == [ECHO_SOURCE] for line in out.splitlines())
+
+
+class CallAudioService(dbus.service.Object):
+    def __init__(self, bus):
+        super().__init__(bus, OBJ_PATH)
+        self._mode = dbus.UInt32(MODE_DEFAULT)
+        self._speaker = dbus.UInt32(SPEAKER_OFF)
+        self._mic = dbus.UInt32(MIC_ON)
+        self._tries = 0
+        _echo_filter(False)  # left over if this program ended during a call
+
+    def _wait_for_echo(self):
+        """The filtered microphone appears a moment after the call starts. Give it the
+        mute state the call has by then, whatever state an earlier call left it in."""
+        if int(self._mode) != MODE_CALL:
+            return False
+        if _echo_ready():
+            _set_mic_mute(int(self._mic) == MIC_OFF)
+            log.info("echo cancellation ready")
+            return False
+        self._tries += 1
+        if self._tries >= 20:
+            log.warning("no echo cancellation: the call uses the plain microphone")
+            return False
+        return True
+
+    def _emit_props(self, changed):
+        self.PropertiesChanged(IFACE, changed, dbus.Array([], signature="s"))
+
+    @dbus.service.signal(PROPS_IFACE, signature="sa{sv}as")
+    def PropertiesChanged(self, interface_name, changed_properties, invalidated_properties):
+        pass
+
+    @dbus.service.method(PROPS_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, interface_name, property_name):
+        if interface_name != IFACE:
+            raise dbus.exceptions.DBusException(
+                f"Unknown interface: {interface_name}",
+                name="org.freedesktop.DBus.Error.InvalidArgs",
+            )
+        props = self._all_props()
+        if property_name not in props:
+            raise dbus.exceptions.DBusException(
+                f"Unknown property: {property_name}",
+                name="org.freedesktop.DBus.Error.InvalidArgs",
+            )
+        return props[property_name]
+
+    @dbus.service.method(PROPS_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface_name):
+        if interface_name != IFACE:
+            return dbus.Dictionary({}, signature="sv")
+        return self._all_props()
+
+    def _all_props(self):
+        return dbus.Dictionary(
+            {
+                "AudioMode": self._mode,
+                "SpeakerState": self._speaker,
+                "MicState": self._mic,
+            },
+            signature="sv",
+        )
+
+    @dbus.service.method(IFACE, in_signature="u", out_signature="b")
+    def SelectMode(self, mode):
+        mode_int = int(mode)
+        if mode_int == MODE_CALL:
+            ok = _set_card_profile(EARPIECE_PROFILE)
+            _set_mic_mute(False)
+            self._mode = dbus.UInt32(MODE_CALL)
+            self._speaker = dbus.UInt32(SPEAKER_OFF)
+            self._mic = dbus.UInt32(MIC_ON)
+            self._emit_props(self._all_props())
+            self._tries = 0
+            _echo_filter(True)
+            GLib.timeout_add(200, self._wait_for_echo)
+            log.info("mode -> call (earpiece, ok=%s)", ok)
+            return dbus.Boolean(ok)
+        if mode_int == MODE_DEFAULT:
+            _echo_filter(False)
+            ok = _set_card_profile(SPEAKER_PROFILE)
+            _set_mic_mute(False)
+            self._mode = dbus.UInt32(MODE_DEFAULT)
+            self._speaker = dbus.UInt32(SPEAKER_OFF)
+            self._mic = dbus.UInt32(MIC_ON)
+            self._emit_props(self._all_props())
+            log.info("mode -> default (speaker restored, ok=%s)", ok)
+            return dbus.Boolean(ok)
+        log.warning("unknown AudioMode %d", mode_int)
+        return dbus.Boolean(False)
+
+    @dbus.service.method(IFACE, in_signature="b", out_signature="b")
+    def EnableSpeaker(self, enable):
+        want_speaker = bool(enable)
+        profile = SPEAKER_PROFILE if want_speaker else EARPIECE_PROFILE
+        ok = _set_card_profile(profile)
+        self._speaker = dbus.UInt32(SPEAKER_ON if want_speaker else SPEAKER_OFF)
+        self._emit_props({"SpeakerState": self._speaker})
+        log.info("speaker -> %s (ok=%s)", "on" if want_speaker else "off", ok)
+        return dbus.Boolean(ok)
+
+    @dbus.service.method(IFACE, in_signature="b", out_signature="b")
+    def MuteMic(self, mute):
+        want_mute = bool(mute)
+        ok = _set_mic_mute(want_mute)
+        self._mic = dbus.UInt32(MIC_OFF if want_mute else MIC_ON)
+        self._emit_props({"MicState": self._mic})
+        log.info("mic -> %s (ok=%s)", "muted" if want_mute else "unmuted", ok)
+        return dbus.Boolean(ok)
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    _bus_name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)
+    _service = CallAudioService(bus)
+    loop = GLib.MainLoop()
+
+    def _stop(*_args):
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    log.info("serving %s on session bus", BUS_NAME)
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

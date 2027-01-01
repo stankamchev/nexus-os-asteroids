@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook for Nothing Phone (3a) ModemManager 1.24.2 + VoLTE:
+# - When mobile data is connected, NetworkManager reacts to PrepareForSleep(true)
+#   by disconnecting all bearers on qrtr0 (including qmapmux0.1). If qmapmux0.1
+#   was torn down, stop imsd cleanly (preserving IPsec SA state) and delete
+#   disconnected QMI bearers so ModemManager 1.24.2 never reuses a stale
+#   QMAP-multiplexed MMBearerQmi object (NULL-deref SIGSEGV).
+# - When mobile data is off (e.g. Wi-Fi only), qmapmux0.1 stays up across
+#   PrepareForSleep: leave imsd running so incoming VoLTE calls can wake the
+#   phone from s2idle via 3f40000.ipa and imsd's registration wake alarm stays
+#   armed.
+# - On resume (post), restart imsd if opted in, enabled, and not already active
+#   (covers waking with mobile data off where 90-asteroids-imsd does not fire).
+set -u
+
+ims_link_up() {
+  v4=$(ip -4 -o addr show dev qmapmux0.1 2>/dev/null || true)
+  v6=$(ip -6 -o addr show dev qmapmux0.1 scope global 2>/dev/null || true)
+  case "$v4$v6" in
+    *"inet "*|*"inet6 "*) return 0 ;;
+  esac
+  return 1
+}
+
+cleanup_disconnected_bearers() {
+  if command -v mmcli >/dev/null 2>&1; then
+    for b in $(mmcli -m any -K 2>/dev/null | awk -F: '/modem\.generic\.bearers\.value/ {gsub(/ /, "", $2); print $2}'); do
+      conn=$(mmcli -b "$b" -K 2>/dev/null | awk -F: '/bearer\.status\.connected[[:space:]]*:/ {gsub(/ /, "", $2); print $2; exit}')
+      if [ "$conn" = no ]; then
+        mmcli -m any --delete-bearer="$b" >/dev/null 2>&1 || true
+      fi
+    done
+  fi
+}
+
+case "${1:-}" in
+  pre)
+    if [ -e /etc/nexus/ims.enable ] && ! ims_link_up; then
+      systemctl stop imsd.service 2>/dev/null || true
+    fi
+    cleanup_disconnected_bearers
+    ;;
+  post)
+    if [ -e /etc/nexus/ims.enable ] && systemctl is-enabled --quiet imsd.service 2>/dev/null; then
+      if ! systemctl is-active --quiet imsd.service 2>/dev/null || ! ims_link_up; then
+        systemctl restart --no-block imsd.service 2>/dev/null || true
+      fi
+    fi
+    ;;
+esac
+exit 0

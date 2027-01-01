@@ -1,0 +1,5 @@
+#!/bin/sh
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+export LIBCAMERA_SOFTISP_EGL_READBACK=1
+unset LIBCAMERA_SOFTISP_MODE
+exec /usr/bin/omacam "$@"

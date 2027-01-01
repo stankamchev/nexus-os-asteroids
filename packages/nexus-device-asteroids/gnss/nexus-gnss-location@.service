@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nexus-OS Location %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nexus-gnss %i

@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-device-asteroids
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Nexus-OS hardware support for the Nothing Phone (3a) (asteroids / SM7635)"
+arch=(aarch64)
+license=(MIT BSD-3-Clause GPL-2.0-only)
+depends=(bash python python-dbus python-gobject systemd util-linux
+         qrtr rmtfs tqftpserv hexagonrpc)
+makedepends=(gcc alsa-utils)
+backup=(etc/geoclue/conf.d/90-nexus-gnss.conf)
+
+build() {
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz \
+    -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+  alsatplg -c "$startdir/Nothing-Phone-3a-tplg.conf" \
+    -o "$srcdir/Nothing-Phone-3a-tplg.bin"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/local/bin/reboot-to"
+  install -Dm755 "$startdir/reboot" "$pkgdir/usr/local/bin/reboot"
+  install -Dm755 "$startdir/omacam" "$pkgdir/usr/local/bin/omacam"
+  install -Dm755 "$startdir/asteroids-wlan-mac" \
+    "$pkgdir/usr/lib/nexus/asteroids-wlan-mac"
+  install -Dm755 "$startdir/asteroids-bt-addr" \
+    "$pkgdir/usr/lib/nexus/asteroids-bt-addr"
+  install -Dm755 "$startdir/asteroids-modem" \
+    "$pkgdir/usr/lib/nexus/asteroids-modem"
+  install -Dm755 "$startdir/asteroids-imsd-launch" \
+    "$pkgdir/usr/lib/nexus/asteroids-imsd-launch"
+  install -Dm755 "$startdir/asteroids-camera-power" \
+    "$pkgdir/usr/lib/nexus/asteroids-camera-power"
+  install -Dm755 "$startdir/asteroids-rtc" \
+    "$pkgdir/usr/lib/nexus/asteroids-rtc"
+  install -Dm755 "$startdir/asteroids-sms-watch" \
+    "$pkgdir/usr/lib/nexus/asteroids-sms-watch"
+  install -Dm755 "$startdir/asteroids-call-audio" \
+    "$pkgdir/usr/lib/nexus/asteroids-call-audio"
+  install -Dm755 "$startdir/asteroids-hyprland-watchdog" \
+    "$pkgdir/usr/lib/nexus/asteroids-hyprland-watchdog"
+
+  install -Dm644 "$startdir/20-usb-gadget.network" \
+    "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/10-nexus-usb.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-nexus-usb.conf"
+  install -Dm644 "$startdir/10-nexus-wifi-powersave.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-nexus-wifi-powersave.conf"
+  install -Dm644 "$startdir/sshd-nexus.conf" \
+    "$pkgdir/etc/ssh/sshd_config.d/nexus.conf"
+  install -Dm644 "$startdir/sshd.sysusers" \
+    "$pkgdir/usr/lib/sysusers.d/sshd.conf"
+
+  install -Dm644 "$startdir/10-nexus-storage.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/10-nexus-storage.rules"
+  install -Dm644 "$startdir/60-asteroids-dma-heap.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/60-asteroids-dma-heap.rules"
+  install -Dm644 "$startdir/72-nexus-feedbackd.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/72-nexus-feedbackd.rules"
+  install -Dm644 "$startdir/79-asteroids-iio-sensor-proxy.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/79-asteroids-iio-sensor-proxy.rules"
+  install -Dm644 "$startdir/80-asteroids-gpu.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-asteroids-gpu.rules"
+  install -Dm644 "$startdir/80-asteroids-ufs-pm.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-asteroids-ufs-pm.rules"
+  install -Dm644 "$startdir/10-nexus-sleep.conf" \
+    "$pkgdir/usr/lib/systemd/sleep.conf.d/10-nexus.conf"
+  install -Dm755 "$startdir/nexus-asteroids-nfc" \
+    "$pkgdir/usr/lib/systemd/system-sleep/nexus-asteroids-nfc"
+  install -Dm755 "$startdir/nexus-asteroids-ims-sleep" \
+    "$pkgdir/usr/lib/systemd/system-sleep/nexus-asteroids-ims-sleep"
+  install -Dm755 "$startdir/nexus-asteroids-wifi" \
+    "$pkgdir/usr/lib/systemd/system-sleep/nexus-asteroids-wifi"
+  install -Dm755 "$startdir/90-asteroids-imsd" \
+    "$pkgdir/usr/lib/NetworkManager/dispatcher.d/90-asteroids-imsd"
+  install -Dm644 "$startdir/90-asteroids-wlan-mac.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-wlan-mac.rules"
+  install -Dm644 "$startdir/90-asteroids-bt-addr.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-bt-addr.rules"
+  install -Dm644 "$startdir/90-asteroids-rtc.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-rtc.rules"
+  install -Dm644 "$startdir/nexus-bt-addr@.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-bt-addr@.service"
+  install -Dm644 "$startdir/nexus-asteroids-rtc-restore.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-rtc-restore.service"
+  install -Dm644 "$startdir/nexus-asteroids-rtc-save.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-rtc-save.service"
+  install -Dm644 "$startdir/nexus-asteroids-rtc-save.timer" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-rtc-save.timer"
+  install -Dm644 "$startdir/nexus-asteroids-rmtfs.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-rmtfs.service"
+  install -Dm644 "$startdir/nexus-asteroids-tqftpserv.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-tqftpserv.service"
+  install -Dm644 "$startdir/nexus-asteroids-camera-power.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-camera-power.service"
+  install -Dm644 "$startdir/nexus-asteroids-modem.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-modem.service"
+  install -Dm644 "$startdir/nexus-asteroids-ims-pdn.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-asteroids-ims-pdn.service"
+  install -Dm644 "$startdir/nexus-asteroids-sms-watch.service" \
+    "$pkgdir/usr/lib/systemd/user/nexus-asteroids-sms-watch.service"
+  install -Dm644 "$startdir/nexus-asteroids-call-audio.service" \
+    "$pkgdir/usr/lib/systemd/user/nexus-asteroids-call-audio.service"
+  install -Dm644 "$startdir/10-asteroids-camera.conf" \
+    "$pkgdir/usr/lib/systemd/user/wireplumber.service.d/10-asteroids-camera.conf"
+  install -Dm644 "$startdir/echo-cancel.conf" \
+    "$pkgdir/usr/share/nexus/asteroids/echo-cancel.conf"
+  install -Dm644 "$startdir/nexus-asteroids-echo-cancel.service" \
+    "$pkgdir/usr/lib/systemd/user/nexus-asteroids-echo-cancel.service"
+  install -Dm755 "$startdir/gnss/nexus-gnss" \
+    "$pkgdir/usr/bin/nexus-gnss"
+  install -Dm755 "$startdir/gnss/sm7635-gnss-nmea" \
+    "$pkgdir/usr/lib/nexus-gnss/sm7635-gnss-nmea"
+  install -Dm644 "$startdir/gnss/nexus-gnss-nmea.socket" \
+    "$pkgdir/usr/lib/systemd/system/nexus-gnss-nmea.socket"
+  install -Dm644 "$startdir/gnss/nexus-gnss-nmea.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-gnss-nmea.service"
+  install -Dm644 "$startdir/gnss/nexus-gnss-force.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-gnss-force.service"
+  install -Dm644 "$startdir/gnss/nexus-gnss-location@.service" \
+    "$pkgdir/usr/lib/systemd/system/nexus-gnss-location@.service"
+  install -Dm644 "$startdir/gnss/nexus-geoclue-agent.service" \
+    "$pkgdir/usr/lib/systemd/user/nexus-geoclue-agent.service"
+  install -Dm644 "$startdir/gnss/50-nexus-gnss.rules" \
+    "$pkgdir/usr/share/polkit-1/rules.d/50-nexus-gnss.rules"
+  install -Dm644 "$startdir/gnss/90-nexus-gnss.conf" \
+    "$pkgdir/etc/geoclue/conf.d/90-nexus-gnss.conf"
+  install -Dm644 "$startdir/10-asteroids-modemmanager.conf" \
+    "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-asteroids-modemmanager.conf"
+  install -Dm644 "$startdir/10-asteroids-imsd.conf" \
+    "$pkgdir/usr/lib/systemd/system/imsd.service.d/10-asteroids-imsd.conf"
+  install -Dm644 "$startdir/10-asteroids-call-audio.conf" \
+    "$pkgdir/usr/lib/systemd/user/omatel-agent.service.d/10-asteroids-call-audio.conf"
+  install -Dm644 "$startdir/60-asteroids-recovery.conf" \
+    "$pkgdir/usr/lib/systemd/user/wayland-wm@hyprland.desktop.service.d/60-asteroids-recovery.conf"
+  install -Dm644 "$startdir/10-asteroids-hexagonrpcd.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-adsp-sensorspd.service.d/10-asteroids-hexagonrpcd.conf"
+  install -Dm644 "$startdir/10-asteroids-sensors.conf" \
+    "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d/10-asteroids-sensors.conf"
+  install -Dm644 "$startdir/50-asteroids-modules.conf" \
+    "$pkgdir/usr/lib/modules-load.d/50-asteroids-modules.conf"
+  install -Dm644 "$srcdir/Nothing-Phone-3a-tplg.bin" \
+    "$pkgdir/usr/lib/firmware/updates/qcom/milos/Nothing-Phone-3a-tplg.bin"
+  install -Dm644 "$startdir/ucm2/conf.d/milos/Nothing-Phone-3a.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/milos/Nothing-Phone-3a.conf"
+  install -Dm644 "$startdir/ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf"
+  install -Dm644 "$startdir/uwsm/env.d/20-nexus-asteroids-graphics" \
+    "$pkgdir/usr/share/uwsm/env.d/20-nexus-asteroids-graphics"
+  install -Dm644 "$startdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  install -d "$pkgdir/etc/systemd/system"
+  ln -s /dev/null "$pkgdir/etc/systemd/system/systemd-firstboot.service"
+
+  local wants="$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  install -d "$wants"
+  ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
+  ln -s ../sshd.service "$wants/sshd.service"
+  ln -s ../bluetooth.service "$wants/bluetooth.service"
+  ln -s ../neard.service "$wants/neard.service"
+  local u
+  for u in rmtfs tqftpserv modem camera-power; do
+    ln -s "../nexus-asteroids-$u.service" "$wants/nexus-asteroids-$u.service"
+  done
+
+  local twants="$pkgdir/usr/lib/systemd/system/timers.target.wants"
+  install -d "$twants"
+  ln -s ../nexus-asteroids-rtc-save.timer \
+    "$twants/nexus-asteroids-rtc-save.timer"
+
+  local uwants="$pkgdir/usr/lib/systemd/user/default.target.wants"
+  install -d "$uwants"
+  ln -s ../nexus-asteroids-sms-watch.service \
+    "$uwants/nexus-asteroids-sms-watch.service"
+  ln -s ../nexus-asteroids-call-audio.service \
+    "$uwants/nexus-asteroids-call-audio.service"
+  ln -s /dev/null \
+    "$pkgdir/usr/lib/systemd/user/app-geoclue\\x2ddemo\\x2dagent@autostart.service"
+}

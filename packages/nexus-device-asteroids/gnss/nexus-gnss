@@ -1,0 +1,84 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-gnss: Nothing Phone (3a) SM7635 MPSS QMI LOC Location switch & status.
+#
+#   nexus-gnss on       Location on: apps can ask GeoClue for positions,
+#                           and MPSS QMI LOC runs only while a client connects
+#   nexus-gnss off      Location off: stop the GNSS session and block activation
+#   nexus-gnss force    keep GNSS running with no client (testing / gpsd)
+#   nexus-gnss unforce  back to on-demand
+#   nexus-gnss status [--json]
+set -euo pipefail
+
+SOCKET=nexus-gnss-nmea.socket
+BRIDGE=nexus-gnss-nmea.service
+FORCE=nexus-gnss-force.service
+AGENT=nexus-geoclue-agent.service
+BIN=/usr/lib/nexus-gnss/sm7635-gnss-nmea
+STATE=/run/nexus-gnss/state.json
+
+usage() {
+  sed -n '3,10s/^# \{0,1\}//p' "$0" >&2
+  exit 2
+}
+
+as_root() {
+  if [[ $EUID -ne 0 ]]; then
+    systemctl start "nexus-gnss-location@$1.service"
+    case $1 in
+      on) systemctl --user start "$AGENT" 2>/dev/null || true ;;
+      off) systemctl --user stop "$AGENT" 2>/dev/null || true ;;
+    esac
+    exit 0
+  fi
+}
+
+state() { systemctl "$1" "$2" 2>/dev/null || true; }
+
+status() {
+  local location running forced agent powered installed
+  location=$([[ $(state is-enabled "$SOCKET") == enabled ]] && echo on || echo off)
+  running=$([[ $(state is-active "$BRIDGE") == active ]] && echo yes || echo no)
+  forced=$([[ $(state is-active "$FORCE") == active ]] && echo yes || echo no)
+  agent=$([[ $(systemctl --global is-enabled "$AGENT" 2>/dev/null) == enabled ]] && echo on || echo off)
+  powered=$([[ $running == yes ]] && echo modem || echo no)
+  installed=$([[ -x $BIN ]] && echo true || echo false)
+
+  if [[ ${1:-} == --json ]]; then
+    printf '{"location":"%s","running":"%s","forced":"%s","powered":"%s","agent":"%s","lto_age_hours":"none","installed":%s}\n' \
+      "$location" "$running" "$forced" "$powered" "$agent" "$installed"
+  else
+    echo "location: $location"
+    echo "receiver running: $running$([[ $forced == yes ]] && echo " (forced)")"
+    echo "chip powered: $powered"
+    echo "GeoClue agent: $agent"
+    if [[ -r $STATE ]]; then
+      echo "session: $(cat "$STATE")"
+    fi
+  fi
+}
+
+case ${1:-} in
+  on)
+    as_root on
+    systemctl enable --now "$SOCKET"
+    systemctl --global enable "$AGENT"
+    ;;
+  off)
+    as_root off
+    systemctl stop "$FORCE" "$BRIDGE" 2>/dev/null || true
+    systemctl disable --now "$SOCKET"
+    systemctl --global disable "$AGENT"
+    ;;
+  force)
+    as_root force
+    systemctl enable --now "$SOCKET"
+    systemctl start "$FORCE"
+    ;;
+  unforce)
+    as_root unforce
+    systemctl stop "$FORCE"
+    ;;
+  status) status "${2:-}" ;;
+  *) usage ;;
+esac

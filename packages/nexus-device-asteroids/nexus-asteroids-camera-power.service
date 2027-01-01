@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nothing Phone (3a) camera regulator retry
+After=systemd-modules-load.service systemd-udev-trigger.service
+# WirePlumber looks for cameras once, when the user session starts.
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/nexus/asteroids-camera-power
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nothing Phone (3a) call audio routing (org.mobian_project.CallAudio)
+After=pipewire-pulse.service wireplumber.service
+Wants=pipewire-pulse.service wireplumber.service
+Before=omatel-agent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/nexus/asteroids-call-audio
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
