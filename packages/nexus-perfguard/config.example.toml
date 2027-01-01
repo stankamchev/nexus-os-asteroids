@@ -1,0 +1,9 @@
+# Copy to ~/.config/perfguard/config.toml. Everything here is optional.
+[ai]
+# auto: the Nexus agent service if it runs, else claude, or your other active agent in its terminal. Or: agentd, claude, api
+transport = "auto"
+# agentd_socket = "/run/nexus-agent/agentd.sock"
+# claude = "/full/path/to/claude"
+# The API needs the python-anthropic package and its own sign-in; no key belongs in this file.
+# model = "claude-opus-5-6"
+# endpoint = "https://api.anthropic.com"

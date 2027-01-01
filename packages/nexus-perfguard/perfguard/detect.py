@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: MIT
+"""Turns sustained drift into one incident, and a passing spike into none."""
+import math
+
+COOLDOWN = 300
+MEMORY = 15  # seconds: an alarm comes late, and who caused it may be gone by then
+WAKE_LIMIT = 500
+
+
+class Rule:
+    def __init__(self, key, kind, seconds, title, value, limit, unit, blame, heavy_ok=False):
+        self.key, self.kind, self.seconds, self.title = key, kind, seconds, title
+        self.value, self.limit, self.unit, self.blame, self.heavy_ok = value, limit, unit, blame, heavy_ok
+        self.since = None
+        self.active = False
+
+    def step(self, now, ctx):
+        """True once, when the value has been over its limit for long enough."""
+        v = self.value(ctx)
+        over = v is not None and (v < self.limit if self.key == "score" else v > self.limit)
+        if self.heavy_ok and ctx["profile"] == "heavy":
+            over = False
+        if not over:
+            self.since, self.active = None, False
+            return False
+        if self.since is None:
+            self.since = now
+        if self.active or now - self.since < self.seconds:
+            return False
+        self.active = True
+        return True
+
+
+def rules():
+    psi = lambda k, lvl: (lambda c: c["psi"][k][lvl]["avg10"])
+    return [
+        Rule("cpu", "PERF_SLOWDOWN", 15, "Apps are waiting for the processor", psi("cpu", "some"), 12, "%", "cpu"),
+        Rule("memory", "PERF_SLOWDOWN", 15, "The phone is short of memory", psi("memory", "full"), 2, "%", "rss"),
+        Rule("io", "PERF_SLOWDOWN", 15, "Apps are waiting for storage", psi("io", "some"), 15, "%", "io"),
+        Rule("gpu", "PERF_SLOWDOWN", 30, "Graphics stay at full speed with nothing to do",
+             lambda c: c["soc"]["gpu"]["mhz"] if c["profile"] in ("idle", "standby") else None, 1049, "MHz", "gpu"),
+        Rule("thermal", "THERMAL", 30, "The chip stays hot", lambda c: c["soc"]["temp"].get("soc"), 44.99, "\u00b0C", "cpu"),
+        Rule("drain", "BATTERY_DRAIN", 180, "High battery drain while nothing is going on",
+             lambda c: c["battery"].get("rolling", {}).get("idle") if c["profile"] == "idle" and c["battery"].get("discharging") else None,
+             450, "mA", "ma", heavy_ok=True),
+        # Last, so that a named cause wins over the overall score.
+        Rule("score", "PERF_SLOWDOWN", 15, "The phone is well below its baseline", lambda c: c["score"]["score"], 80, "/100", "impact"),
+    ]
+
+
+class Detector:
+    def __init__(self):
+        self.rules = rules()
+        self.cooling = {}
+        self.waking = {}
+        self.tally, self.seen, self.at = {}, None, None  # (figure, group) -> [weight, the group at its worst]
+
+    def pending(self, now):
+        """Something may be starting: worth a closer look, but not for ever."""
+        return any(r.since is not None and now - r.since < max(60, r.seconds if r.seconds < 60 else 0) for r in self.rules)
+
+    def _ready(self, now, key):
+        if now < self.cooling.get(key, 0):
+            return False
+        self.cooling[key] = now + COOLDOWN
+        return True
+
+    def remember(self, now, groups):
+        """Who used how much in the last moments."""
+        if groups is self.seen:
+            return
+        dt = now - self.at if self.at is not None else 0.0
+        self.seen, self.at = groups, now
+        fade = math.exp(-dt / MEMORY)
+        for k in list(self.tally):
+            self.tally[k][0] *= fade
+            if self.tally[k][0] < 1:
+                del self.tally[k]
+        for g in groups:
+            for by in ("cpu", "io", "impact"):
+                if g[by] > 0 and dt:
+                    e = self.tally.setdefault((by, g["key"]), [0.0, g])
+                    e[0] += g[by] * min(dt, MEMORY)
+                    if g[by] >= e[1][by] * fade:
+                        e[1] = g
+
+    def blame(self, groups, by):
+        """The one who caused it, even if it has finished meanwhile."""
+        past = [e for (b, _), e in self.tally.items() if b == by and e[1]["unit"] != "perfguardd.service"]
+        return max(past, key=lambda e: e[0])[1] if past else culprit(groups, by)
+
+    def step(self, now, ctx):
+        """ctx: psi, soc, battery, profile, score, groups. Returns new incidents."""
+        out, covered = [], False
+        self.remember(now, ctx["groups"])
+        for r in self.rules:
+            fired = r.step(now, ctx)
+            if r.key == "score" and (covered or any(x.active for x in self.rules if x is not r)):
+                continue
+            if not fired:
+                continue
+            g = self.blame(ctx["groups"], r.blame)
+            if self._ready(now, (r.kind, g["key"] if g else r.key)):
+                covered = True
+                out.append(incident(r.kind, r.key, r.title, r.value(ctx), r.limit, r.unit, r.seconds, g))
+        # One program that keeps waking the phone, whatever the totals say.
+        busy = set()
+        if ctx["battery"].get("discharging"):
+            for g in ctx["groups"]:
+                if g["wake"] > WAKE_LIMIT and g["key"] != "kernel":
+                    busy.add(g["key"])
+                    since = self.waking.setdefault(g["key"], now)
+                    if since is not None and now - since >= 60:
+                        self.waking[g["key"]] = None  # told; quiet until it calms down
+                        if self._ready(now, ("BATTERY_DRAIN", g["key"])):
+                            out.append(incident("BATTERY_DRAIN", "wakeups", "One program keeps waking the phone", g["wake"], WAKE_LIMIT, "wakes/s", 60, g))
+        for k in [k for k in self.waking if k not in busy]:
+            del self.waking[k]
+        return out
+
+
+def culprit(groups, by):
+    """The group that stands out in the figure that broke the rule."""
+    if by == "ma":
+        rank = lambda g: g["cpu"] + 1.5 * g["gpu"]
+    else:
+        rank = lambda g: g[by]
+    own = [g for g in groups if g["unit"] != "perfguardd.service" and rank(g) > 0]
+    return max(own, key=rank, default=None)
+
+
+def incident(kind, rule, title, value, limit, unit, seconds, group):
+    return {"kind": kind, "rule": rule, "title": title, "value": round(value, 1), "limit": round(limit), "unit": unit,
+            "sustained_s": seconds, "culprit": group}
+
+
+def standby_incident(window, limit=100, minimum=600):
+    """A finished sleep that used too much. Short sleeps and doubtful figures don't count."""
+    if not window or not window["discharging"] or window["ma"] is None or window["seconds"] < minimum:
+        return None
+    if window["ma"] - window["error_ma"] <= limit:
+        return None
+    src = window["wakeups"] or window["irqs"]
+    name = src[0][0] if src else "unknown"
+    g = {"key": "sleep:" + name, "name": name, "unit": "wakeup source", "pid": 0, "start": 0, "cpu": 0, "rss": 0, "io": 0, "gpu": 0,
+         "wake": round(src[0][1] / max(1, window["seconds"]), 2) if src else 0, "impact": 100, "level": "IMPACT: HIGH", "ma": round(window["ma"] - 65),
+         "critical": True, "pids": 0}
+    return incident("BATTERY_DRAIN", "standby", "The phone used too much battery while asleep", window["ma"], limit, "mA", window["seconds"], g)

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-perfguard
+pkgver=0.8.0
+pkgrel=1
+pkgdesc="PERF_GUARD: performance, battery and process forensics for Nexus-OS"
+arch=(any)
+license=(MIT OFL-1.1)
+depends=(python quickshell hyprland systemd wl-clipboard foot ttf-jetbrains-mono-nerd)
+optdepends=('python-anthropic: send prompts straight to the Claude API'
+            'nexus-shell: shows its summary on the home screen')
+options=(!strip !debug)
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-perfguard" share="$pkgdir/usr/share/nexus-perfguard"
+  install -d "$lib/perfguard" "$share"
+  install -m644 perfguard/*.py "$lib/perfguard/"
+  install -m644 bin/perfguardd "$lib/perfguardd"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/perfguard"
+  cp -r --no-preserve=ownership shell "$share/"
+  install -Dm755 bin/perfguard "$pkgdir/usr/bin/perfguard"
+  install -Dm644 systemd/perfguardd.service "$pkgdir/usr/lib/systemd/system/perfguardd.service"
+  install -Dm644 apps/nexus-perfguard.desktop "$pkgdir/usr/share/applications/nexus-perfguard.desktop"
+  install -Dm644 apps/nexus-perfguard.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-perfguard.svg"
+  install -Dm644 config.example.toml "$share/config.example.toml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 shell/quickshell/perfguard/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

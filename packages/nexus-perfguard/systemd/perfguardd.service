@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=PERF_GUARD performance and battery monitor
+After=dbus.socket sys-kernel-debug.mount
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/lib/nexus-perfguard/perfguardd
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=perfguard
+StateDirectory=perfguard
+# It must never be what slows the phone down.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=64M
+MemoryMax=128M
+LimitNOFILE=8192
+# It reads everything, so it gets no way out: no network at all.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/home /sys/fs/cgroup
+PrivateTmp=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_SYS_NICE CAP_SETUID CAP_SETGID CAP_SYSLOG
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

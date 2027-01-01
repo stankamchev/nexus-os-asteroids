@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PERF_GUARD
+Comment=Performance, battery and process forensics
+Exec=perfguard ui
+Icon=nexus-perfguard
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=nexus-perfguard
