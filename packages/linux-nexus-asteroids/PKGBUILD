@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Packs what ./build made on the PC. Installing it adds the modules and keeps the boot image as a file;
+# it never writes the boot partition.
+pkgname=linux-nexus-asteroids
+pkgver=7.3.0.rc6.nexus1
+pkgrel=6
+pkgdesc="Nexus-OS kernel for the Nothing Phone (3a)"
+arch=(aarch64)
+license=(GPL-2.0-only)
+depends=(kmod)
+options=(!strip !debug)
+_result=${RESULT:-$startdir/result}
+
+check() {
+  cd "$_result"
+  sha256sum -c SHA256SUMS
+  [ "$(stat -Lc %s boot_b.img)" = 100663296 ]
+  [ "$(cat release)" = 7.3.0-rc6-nexus1 ]
+}
+
+package() {
+  tar -C "$pkgdir" --zstd -xf "$_result/modules.tar.zst"
+  # depmod writes these on the phone; packed, they would count as altered files
+  rm "$pkgdir"/usr/lib/modules/*/modules.{alias,alias.bin,builtin.alias.bin,builtin.bin,dep,dep.bin,devname,softdep,symbols,symbols.bin,weakdep}
+  install -Dm644 "$_result/boot_b.img" "$pkgdir/usr/lib/nexus/kernel/boot_b.img"
+  install -Dm644 "$_result/release" "$pkgdir/usr/lib/nexus/kernel/release"
+}

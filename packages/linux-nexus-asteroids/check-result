@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Check a built kernel without a phone: check-result [OLD_IMAGE]. Changes nothing.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd); base=${KERNEL_BASE:-$HOME/omamobile-kernel}; res=${RESULT:-$base/nexus-result}; out=$base/out-nexus; s1=$base/out-nexus-stage1
+tools=${TOOLCHAIN:-$HOME/.cache/omamobile/toolchain}; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0
+ok() { if ( "${@:2}" ) >"$t/o" 2>&1; then echo "ok    $1"; else echo "WRONG $1"; head -3 "$t/o"; bad=1; fi; }
+has() { grep -qE "$1" "$2"; }; hasnot() { ! grep -qE "$1" "$2"; }
+ok "checksums" sh -c "cd '$res' && sha256sum -c SHA256SUMS"
+ok "image is exactly 96 MiB" [ "$(stat -c %s "$res/boot_b.img")" = 100663296 ]
+ln -s "$(realpath "$res/boot_b.img")" "$t/boot.img"   # avbtool wants the partition's name
+ok "signature" python3 -I "$tools/avb/avbtool.py" verify_image --image "$t/boot.img" --key "$tools/avb/test/data/testkey_rsa4096.pem"
+ok "header version 4, kernel only, and it is the first stage just built" python3 -I - "$res/boot_b.img" "$s1/arch/arm64/boot/Image.gz" <<'P'
+import struct,sys
+b=open(sys.argv[1],"rb").read(); k=open(sys.argv[2],"rb").read(); size,ramdisk=struct.unpack("<II",b[8:16]); version=struct.unpack("<I",b[40:44])[0]
+if b[:8]!=b"ANDROID!" or version!=4 or ramdisk!=0: sys.exit(f"header: {b[:8]} v{version} ramdisk {ramdisk}")
+if b[4096:4096+size]!=k: sys.exit("another kernel inside")
+P
+ok "first stage holds the new kernel, hardware description and start-up part" python3 -I - "$s1/arch/arm64/boot/Image" "$out/arch/arm64/boot/Image.gz" "$res/work/stage2.dtb" "$res/work/initrd.lz4" <<'P'
+import sys
+i=open(sys.argv[1],"rb").read()
+for f in sys.argv[2:]:
+    if open(f,"rb").read() not in i: sys.exit(f"not inside: {f}")
+P
+ok "first stage knows no storage" hasnot "^CONFIG_(SCSI|MMC|SCSI_UFSHCD|BLK_DEV_NVME|ATA|MTD)=" "$s1/.config"
+ok "settings are the saved ones" cmp "$here/config" "$out/.config"
+# With this on, the graphics chip maps nothing of memory lent by the video chip or camera and reads zeros (green pictures).
+ok "pictures can be shared between chips" hasnot "^CONFIG_DMABUF_DEBUG=" "$out/.config"
+ok "modem driver is a module" has "^CONFIG_QCOM_Q6V5_PAS=m" "$out/.config"
+ok "sleep floor for the memory" has "sleep_floor = true" "$base/wt-nexus/drivers/interconnect/qcom/milos.c"
+# The patches on top of the plain source, in order, must give exactly the source that was built: nothing missing, nothing extra.
+exact() {
+  export GIT_INDEX_FILE=$t/index; cd "$base/wt-nexus" && git read-tree HEAD && for p in "$here"/0*.patch; do git apply --cached "$p" || return 1; done
+  git update-index -q --refresh >/dev/null; git diff --stat --exit-code && [ -z "$(git ls-files --others --exclude-standard)" ]
+}
+ok "the $(ls "$here"/0*.patch | wc -l) patches are exactly what was built" exact
+unset GIT_INDEX_FILE
+ok "video chip is on, with the phone's own firmware" has 'vpu20_2v.mbn' "$res/work/stage2.dtb"
+mkdir "$t/i"; tail -c "$(stat -c %s "$res/work/o.lz4")" "$res/work/initrd.lz4" | lz4 -dc | (cd "$t/i" && cpio -id --quiet)
+ok "only boot_b and userdata may be written" [ "$(cat "$t/i/etc/omamobile-ufs-rw")" = "boot_b userdata" ]
+rel=$(cat "$res/release"); tar -C "$t" --zstd -xf "$res/modules.tar.zst"; m=$t/usr/lib/modules/$rel
+ok "name is $rel" [ "$rel" = 7.3.0-rc6-nexus1 ]
+ok "every module belongs to this kernel" sh -c "find '$m' -name '*.ko' -print0 | xargs -0 -n200 modinfo -F vermagic | grep -vq '^$rel ' && exit 1 || exit 0"
+ok "module list is complete" sh -c "[ -s '$m/modules.dep.bin' ] && [ \$(find '$m' -name '*.ko' | wc -l) -gt 1700 ]"
+echo "modules: $(find "$m" -name '*.ko' | wc -l), $(du -sh "$m" | cut -f1)"
+find "$m" -name "*.ko" | sed "s/.*\///;s/\.ko//;s/-/_/g" | sort -u > "$res/work/modules"; sed "s/.*\///;s/\.ko//;s/-/_/g" "$m/modules.builtin" | sort -u > "$res/work/builtin"
+[ $bad = 0 ] && echo "ALL OK" || echo "NOT OK"; exit $bad

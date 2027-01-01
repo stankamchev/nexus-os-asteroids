@@ -1,0 +1,27 @@
+media: iris: send the output port settings again after a resolution change
+
+The output port parameters are sent only on the first stream on of the capture
+queue (opsc_properties_set). When an open decoder is stopped and started again
+with another resolution, the firmware keeps the old ones, reports a settings
+change on the output port and the session ends up in the error state: no more
+pictures. Browsers do this each time a stream changes its quality.
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -677,6 +677,15 @@
+ 		return ret;
+ 
+ 	iris_hfi_gen2_read_input_subcr_params(inst);
++
++	/*
++	 * The output port still has the parameters of the previous resolution.
++	 * Have them sent again on the next stream on of the capture queue,
++	 * otherwise the firmware reports a settings change on the output port
++	 * and the session ends up in the error state.
++	 */
++	to_iris_inst_hfi_gen2(inst)->opsc_properties_set = false;
++
+ 	iris_vdec_src_change(inst);
+ 
+ 	return 0;

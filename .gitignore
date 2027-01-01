@@ -1,0 +1,11 @@
+pkg/
+src/
+*.pkg.tar.*
+*.log
+__pycache__/
+# Never commit phone data or vendor firmware
+*.mbn
+*.cnt
+modem-efs/
+modem_fs*
+backups/

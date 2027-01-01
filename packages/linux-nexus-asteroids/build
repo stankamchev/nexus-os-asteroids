@@ -1,0 +1,82 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build the Nexus kernel for the Nothing Phone (3a) on a PC: build [all|kernel|image]
+# It writes two files and never touches a phone:
+#   boot_b.img    for slot B only, 96 MiB, signed the way the boot loader wants it
+#   modules.tar.zst
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+base=${KERNEL_BASE:-$HOME/omamobile-kernel}; src=$base/wt-nexus; out=$base/out-nexus; s1=$base/out-nexus-stage1
+old=${OLD_OUT:-$HOME/Work/omamobile-port/out/asteroids}     # start-up part (initramfs, busybox, kexec): still to be replaced by our own
+tools=${TOOLCHAIN:-$HOME/.cache/omamobile/toolchain}; commit=7ac3b99b38a0
+res=${RESULT:-$base/nexus-result}; jobs=${JOBS:-10}
+export PATH="$tools/clang-r596125/bin:$PATH" LOCALVERSION= KBUILD_BUILD_USER=nexus KBUILD_BUILD_HOST=nexus-os
+say() { printf '== %s\n' "$*"; }; die() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
+k() { nice -n 15 make -s -C "$src" O="$1" ARCH=arm64 LLVM=1 -j"$jobs" "${@:2}"; }
+mkdir -p "$out" "$s1" "$res/work"; w=$res/work
+
+kernel() {
+  if [ ! -d "$src" ]; then
+    git -C "$base/linux" worktree add --detach "$src" $commit
+    for p in "$here"/0*.patch; do git -C "$src" apply "$p"; done
+  fi
+  cmp -s "$here/config" "$out/.config" || cp "$here/config" "$out/.config"
+  k "$out" olddefconfig
+  cmp "$here/config" "$out/.config" || die "the settings do not fit this source"
+  say "kernel and modules"; k "$out" DTC_FLAGS=-@ Image.gz modules qcom/milos-nothing-asteroids.dtb
+}
+
+image() {
+  rel=$(cat "$out/include/config/kernel.release")
+  say "hardware description"
+  for o in modem audio; do "$out/scripts/dtc/dtc" -q -@ -I dts -O dtb -o "$w/$o.dtbo" "$here/boot/$o.dtso"; done
+  "$out/scripts/dtc/fdtoverlay" -i "$out/arch/arm64/boot/dts/qcom/milos-nothing-asteroids.dtb" -o "$w/stage2.dtb" "$w/modem.dtbo" "$w/audio.dtbo"
+  python3 -I "$here/boot/dtb-memory-offset.py" "$w/stage2.dtb" > "$w/memoff"
+  echo "rdinit=/init arm-smmu.disable_bypass=0 panic=10 console=tty0" > "$w/cmdline"
+  say "start-up part: only userdata and boot_b may be written, and only on slot B"
+  rm -rf "$w/o"; mkdir -p "$w/o/etc"
+  printf 'boot_b userdata\n' > "$w/o/etc/omamobile-ufs-rw"; printf 'sde\n' > "$w/o/etc/omamobile-ufs-rw-luns"; printf 'running\n' > "$w/o/etc/omamobile-ufs-rw-slot"
+  printf 'omamobile-root\n' > "$w/o/etc/omamobile-root-label"; printf 'no\n' > "$w/o/etc/omamobile-usb-recovery"
+  (cd "$w/o" && find . -mindepth 1 | sort | cpio -o -H newc -R 0:0 --quiet | lz4 -l -9) > "$w/o.lz4"
+  cat "$old/initramfs.cpio.lz4" "$w/o.lz4" > "$w/initrd.lz4"
+  x=$old/chain/alpine; lib() { readlink -f "$(find "$x/usr/lib" "$x/lib" -name "$1" | sed -n 1p)"; }
+  cat > "$w/list" <<L
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0600 0 0 c 1 11
+nod /dev/null 0666 0 0 c 1 3
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /t 0755 0 0
+dir /c 0755 0 0
+dir /c/lib 0755 0 0
+file /c/busybox $x/bin/busybox.static 0755 0 0
+file /c/init $here/boot/stage1-init 0755 0 0
+file /c/kexec $x/usr/sbin/kexec 0755 0 0
+file /c/lib/ld-musl-aarch64.so.1 $x/lib/ld-musl-aarch64.so.1 0755 0 0
+file /c/lib/libz.so.1 $(lib 'libz.so.1*') 0644 0 0
+file /c/lib/liblzma.so.5 $(lib 'liblzma.so.5*') 0644 0 0
+file /c/lib/libzstd.so.1 $(lib 'libzstd.so.1*') 0644 0 0
+slink /c/lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1 0777 0 0
+file /c/Image.gz $out/arch/arm64/boot/Image.gz 0644 0 0
+file /c/stage2.dtb $w/stage2.dtb 0644 0 0
+file /c/initrd.lz4 $w/initrd.lz4 0644 0 0
+file /c/cmdline $w/cmdline 0644 0 0
+file /c/memoff $w/memoff 0644 0 0
+L
+  say "first stage"
+  cp "$here/config.stage1" "$s1/.config"; "$src/scripts/config" --file "$s1/.config" --set-str INITRAMFS_SOURCE "$w/list"; k "$s1" olddefconfig
+  for c in SCSI MMC SCSI_UFSHCD BLK_DEV_NVME ATA MTD; do ! grep -q "^CONFIG_$c=" "$s1/.config" || die "the first stage must not know any storage ($c)"; done
+  k "$s1" Image.gz
+  say "boot image"
+  python3 "$tools/mkbootimg/mkbootimg.py" --header_version 4 --kernel "$s1/arch/arm64/boot/Image.gz" -o "$w/boot.img"
+  python3 -I "$tools/avb/avbtool.py" add_hash_footer --image "$w/boot.img" --partition_name boot --partition_size 100663296 --algorithm SHA256_RSA4096 \
+    --key "$tools/avb/test/data/testkey_rsa4096.pem" --salt "$(sha256sum "$w/boot.img" | cut -d' ' -f1)" --rollback_index 1775347200 \
+    --prop com.android.build.boot.os_version:14 --prop com.android.build.boot.security_patch:2026-11-05
+  mv "$w/boot.img" "$res/boot_b.img"
+  say "modules"
+  rm -rf "$w/m"; k "$out" INSTALL_MOD_PATH="$w/m/usr" INSTALL_MOD_STRIP=1 modules_install; rm -f "$w/m/usr/lib/modules/$rel/"{build,source}
+  tar -C "$w/m" --owner=0 --group=0 --zstd -cf "$res/modules.tar.zst" usr
+  echo "$rel" > "$res/release"; (cd "$res" && sha256sum boot_b.img modules.tar.zst release > SHA256SUMS && cat SHA256SUMS)
+}
+case ${1:-all} in kernel) kernel ;; image) image ;; all) kernel; image ;; *) die "build [all|kernel|image]" ;; esac

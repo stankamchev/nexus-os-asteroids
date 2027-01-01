@@ -1,0 +1,12 @@
+diff --git i/drivers/cpufreq/cpufreq-dt-platdev.c w/drivers/cpufreq/cpufreq-dt-platdev.c
+index 371ca1fe9..4db833633 100644
+--- i/drivers/cpufreq/cpufreq-dt-platdev.c
++++ w/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -160,6 +160,7 @@ static const struct of_device_id blocklist[] __initconst = {
+ 	{ .compatible = "qcom,msm8998", },
+ 	{ .compatible = "qcom,qcm2290", },
+ 	{ .compatible = "qcom,qcm6490", },
++	{ .compatible = "qcom,milos", },
+ 	{ .compatible = "qcom,qcs404", },
+ 	{ .compatible = "qcom,qcs8300", },
+ 	{ .compatible = "qcom,qdu1000", },
