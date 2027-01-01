@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-video
+pkgver=0.3.1
+pkgrel=1
+pkgdesc="Nexus-OS: the phone's video chip for programs that use VA-API, such as Brave"
+arch=(aarch64)
+license=(MIT)
+depends=(glibc libva)
+makedepends=(gcc libdrm)
+
+build() {
+  cd "$srcdir"
+  gcc $CPPFLAGS $CFLAGS -fPIC -shared -fvisibility=hidden -Wall -I/usr/include/libdrm \
+    $LDFLAGS -o msm_drv_video.so "$startdir/nexus-va.c" -lpthread
+}
+
+check() { "$startdir/test/all"; }
+
+package() {
+  install -Dm755 "$srcdir/msm_drv_video.so" "$pkgdir/usr/lib/dri/msm_drv_video.so"
+  install -Dm644 -t "$pkgdir/usr/share/nexus/brave-youtube" "$startdir"/brave-youtube/{manifest.json,formats.js}
+}

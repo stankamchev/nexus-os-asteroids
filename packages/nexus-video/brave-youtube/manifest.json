@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Nexus video","version":"1.0","description":"Asks sites for video formats the phone's video chip can play","content_scripts":[{"matches":["https://*.youtube.com/*","https://*.youtube-nocookie.com/*"],"js":["formats.js"],"run_at":"document_start","all_frames":true,"world":"MAIN"}]}

@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Checks that need no video chip.
+set -eu; cd "$(dirname "$0")"; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+cc() { gcc -w -D_GNU_SOURCE -I/usr/include/libdrm -o "$t/$1" "$1.c" -lpthread; }
+cc hidden-pictures; "$t/hidden-pictures" hidden.ivf "$t/o.ivf" 2>"$t/log"; grep -q 'hidden 8,' "$t/log" || { echo "FAIL hidden pictures not found"; exit 1; }
+if command -v ffmpeg >/dev/null; then
+  for f in hidden.ivf "$t/o.ivf"; do ffmpeg -loglevel error -i "$f" -fps_mode passthrough -f framemd5 - | grep -v '^#' | awk '{print $NF}' > "$t/$(basename "$f").md5"; done
+  # every visible picture is still there, unchanged and in order
+  n=$(diff "$t/hidden.ivf.md5" "$t/o.ivf.md5" | grep -c '^<' || :); k=$(wc -l < "$t/o.ivf.md5")
+  [ "$n" = 0 ] && [ "$k" = 128 ] || { echo "FAIL hidden pictures: $n changed, $k pictures"; exit 1; }
+fi
+echo "ok   hidden pictures are written out, no visible picture changes"
