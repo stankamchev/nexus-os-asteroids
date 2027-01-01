@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Write the Nexus squeekboard layouts to DIR: a phone keyboard, ten units wide.
+Terminals get one more slim row with Tab, Esc, Ctrl, Alt, arrows and Paste."""
+import os
+import sys
+
+LAYOUTS = {
+    "us": ["q w e r t y u i o p", "a s d f g h j k l", "z x c v b n m"],
+    "bg+phonetic": ["я в е р т ъ у и о п ю", "а с д ф г х й к л ш щ", "з ь ц ж б н м ч"],
+    "bg": ["у е и ш щ к с д з ц", "ь я а о ж г т н в м ч", "ю й ъ ф х п р л б"],
+}
+SYM1 = ["@ # $ % & - + ( ) /", "* \" ' : ; ! ? _ =", "< > [ ] { } ^"]
+SYM2 = ["~ ` | \\ • √ π ÷ × §", "€ £ ¥ ¢ ° © ® ™ …", "„ “ ” « » – №"]
+UNIT = 40
+TERM = "Tab Esc Ctrl Alt Left Down Up Right Paste"
+BUTTONS = """    Shift: { action: { locking: { lock_view: "upper", unlock_view: "base" } }, icon: "key-shift", outline: "side" }
+    BackSpace: { icon: "edit-clear-symbolic", action: "erase", outline: "side" }
+    Sym: { action: { set_view: "symbols" }, label: "?123", outline: "word" }
+    Abc: { action: { set_view: "base" }, label: "ABC", outline: "word" }
+    More: { action: { set_view: "symbols2" }, label: "=\\\\<", outline: "side" }
+    Less: { action: { set_view: "symbols" }, label: "?123", outline: "side" }
+    Lang: { keysym: "XF86MediaLanguageMenu", label: "\\uF0AC", outline: "globe" }
+    space: { text: " ", label: "\\uF303", outline: "spaceline" }
+    Return: { keysym: "Return", icon: "key-enter", outline: "enter" }
+    Tab: { keysym: "Tab", label: "Tab", outline: "act" }
+    Esc: { keysym: "Escape", label: "Esc", outline: "act" }
+    Ctrl: { modifier: "Control", label: "Ctrl", outline: "act" }
+    Alt: { modifier: "Alt", label: "Alt", outline: "act" }
+    Left: { keysym: "Left", label: "←", outline: "act" }
+    Down: { keysym: "Down", label: "↓", outline: "act" }
+    Up: { keysym: "Up", label: "↑", outline: "act" }
+    Right: { keysym: "Right", label: "→", outline: "act" }
+    Paste: { keysym: "XF86Paste", label: "Paste", outline: "act" }
+"""
+
+
+def layout(rows, terminal):
+    key = 10 / max(10, *(len(r.split()) for r in rows))
+    side = min(1.5, (10 - key * len(rows[2].split())) / 2)
+    outlines = {"default": (key, 52), "sym": (1, 52), "side": (side, 52), "symside": (1.5, 52), "word": (1.5, 52),
+                "globe": (1, 52), "spaceline": (4, 52), "enter": (1.5, 52), "act": (10 / 9, 34)}
+    upper = [r.upper() for r in rows]
+    views = {
+        "base": rows[:2] + [f"Shift {rows[2]} BackSpace", "Sym , Lang space . Return"],
+        "upper": upper[:2] + [f"Shift {upper[2]} BackSpace", "Sym , Lang space . Return"],
+        "symbols": SYM1[:2] + [f"More {SYM1[2]} BackSpace2", "Abc , Lang space . Return"],
+        "symbols2": SYM2[:2] + [f"Less {SYM2[2]} BackSpace2", "Abc , Lang space . Return"],
+    }
+    out = ["# SPDX-License-Identifier: MIT", "# Made by assets/make-keyboards", "---",
+           "margins: { top: 8, side: 5, bottom: 8 }", "outlines:"]
+    out += [f"    {n}: {{ width: {w * UNIT:.3f}, height: {h} }}" for n, (w, h) in outlines.items()]
+    out.append("views:")
+    for name, v in views.items():
+        out.append(f"    {name}:")
+        out += ["        - '" + r.replace("'", "''") + "'" for r in ([TERM] if terminal else []) + ["1 2 3 4 5 6 7 8 9 0"] + v]
+    out.append("buttons:")
+    text = BUTTONS.replace('\\\\<", outline: "side"', '\\\\<", outline: "symside"').replace('"?123", outline: "side"', '"?123", outline: "symside"')
+    text += '    BackSpace2: { icon: "edit-clear-symbolic", action: "erase", outline: "symside" }\n'
+    # Digits and signs stay full width in layouts with narrower letters.
+    for k in "1 2 3 4 5 6 7 8 9 0 , .".split() + " ".join(SYM1 + SYM2).split():
+        q = k.replace("\\", "\\\\").replace('"', '\\"')
+        text += f'    "{q}": {{ outline: "sym" }}\n'
+    return "\n".join(out) + "\n" + text
+
+
+for sub in ("", "terminal", "url", "email"):
+    folder = os.path.join(sys.argv[1], sub)
+    os.makedirs(folder, exist_ok=True)
+    for name, rows in LAYOUTS.items():
+        for wide in ("", "_wide"):
+            with open(os.path.join(folder, name + wide + ".yaml"), "w", encoding="utf-8") as f:
+                f.write(layout(rows, sub == "terminal"))

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Perplexity
+Exec=nexus-webapp https://www.perplexity.ai/
+Icon=nexus-perplexity
+Terminal=false
+Categories=Network;

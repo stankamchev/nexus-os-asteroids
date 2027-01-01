@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Follow and control phone calls for the Nexus shell.
+
+VoLTE calls come from imsd (net.catcrafts.IMS1), the rest from ModemManager.
+Prints the whole state as one JSON line whenever it changes. Reads commands,
+one per line, on stdin:
+    accept ID | hangup ID | mute on|off | speaker on|off | dtmf ID KEY | silence
+Numbers and names only go to stdout, never to a log. Ending this program does
+not end a call; a new copy picks the call up again.
+
+While omatel-agent runs, it rings and keeps the call log, so this stays quiet.
+Without it, this rings and reports missed calls.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import dbus
+import dbus.mainloop.glib
+import dbus.service
+from gi.repository import GLib
+
+IMS, IMS_PATH = "net.catcrafts.IMS1", "/net/catcrafts/IMS1"
+MM, MM_PATH = "org.freedesktop.ModemManager1", "/org/freedesktop/ModemManager1"
+VOICE, CALL = MM + ".Modem.Voice", MM + ".Call"
+AUDIO, AUDIO_PATH = "org.mobian_project.CallAudio", "/org/mobian_project/CallAudio"
+AGENT, CARD = "org.omamobile.Phone1", "org.omamobile.CallCard"
+SENSOR, SENSOR_PATH = "net.hadess.SensorProxy", "/net/hadess/SensorProxy"
+PROPS = "org.freedesktop.DBus.Properties"
+RINGTONE = os.environ.get("NEXUS_RINGTONE", "/usr/share/sounds/freedesktop/stereo/phone-incoming-call.oga")
+
+MM_STATES = {1: "dialing", 2: "ringing", 3: "incoming", 4: "active", 5: "held", 6: "incoming", 7: "ended"}
+IMS_STATES = {"dialing": "dialing", "ringing": "ringing", "incoming": "incoming", "active": "active", "terminated": "ended"}
+TALK = ("active", "held", "dialing", "ringing")
+
+
+def log(msg):
+    print("nexus-calls: " + msg, file=sys.stderr, flush=True)
+
+
+def digits(number):
+    return re.sub(r"\D", "", number)
+
+
+def contact_name(number, folder=None):
+    """The name of the contact with this number, comparing the last 9 digits."""
+    want = digits(number)[-9:]
+    if len(want) < 6:
+        return ""
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    for path in glob.glob(os.path.join(folder or os.path.join(base, "contacts"), "**", "*.vcf"), recursive=True):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = re.sub(r"\r?\n[ \t]", "", f.read())
+        except OSError:
+            continue
+        for card in text.split("BEGIN:VCARD")[1:]:
+            tels = re.findall(r"^(?:[\w-]+\.)?TEL[^:\n]*:(?:tel:)?(.+)$", card, re.M | re.I)
+            if any(digits(t)[-9:] == want for t in tels):
+                name = re.search(r"^(?:[\w-]+\.)?FN[^:\n]*:(.+)$", card, re.M | re.I)
+                if name:
+                    return re.sub(r"\\([,;\\])", r"\1", name.group(1)).strip()
+    return ""
+
+
+def ask(bus, name, path, iface, method, sig="", args=(), reply=None, what=""):
+    """Call without waiting. A service that is missing only gets logged."""
+    bus.call_async(name, path, iface, method, sig, args, reply or (lambda *a: None),
+                   lambda e: log((what or method) + ": " + e.get_dbus_name()))
+
+
+class Ringer:
+    """Ringtone and vibration, until stopped."""
+
+    def __init__(self):
+        self.on, self.sound, self.buzz = False, None, None
+
+    def start(self):
+        if not self.on:
+            self.on = True
+            self.buzz = self._run(["fbcli", "-E", "phone-incoming-call", "-t", "60"])
+            self._play()
+
+    def _play(self):
+        if self.on and (self.sound is None or self.sound.poll() is not None):
+            self.sound = self._run(["pw-play", "--media-role", "Notification", RINGTONE])
+        if self.on:
+            GLib.timeout_add(700, self._again)
+
+    def _again(self):
+        self._play()
+        return False
+
+    def stop(self):
+        self.on = False
+        for p in (self.sound, self.buzz):
+            if p and p.poll() is None:
+                p.terminate()
+        self.sound = self.buzz = None
+
+    @staticmethod
+    def _run(cmd):
+        try:
+            return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return None
+
+
+class Calls:
+    def __init__(self, system, session, out=print, ringer=None):
+        self.system, self.session, self.out = system, session, out
+        self.ringer = ringer or Ringer()
+        self.calls, self.voices = {}, set()
+        self.muted = self.speaker = self.near = self.agent = self.talking = self.silenced = False
+        self.hold, self.near_claimed, self.last = None, False, None
+        for sig, fn in (("CallAdded", self.ims_added), ("CallStateChanged", self.ims_state), ("CallDeleted", self.ims_gone)):
+            system.add_signal_receiver(fn, sig, IMS, IMS, IMS_PATH)
+        system.add_signal_receiver(self.mm_added, "CallAdded", VOICE, MM)
+        system.add_signal_receiver(lambda p: self.drop("mm:" + p), "CallDeleted", VOICE, MM)
+        system.add_signal_receiver(self.mm_state, "StateChanged", CALL, MM, path_keyword="path")
+        system.add_signal_receiver(self.sensor, "PropertiesChanged", PROPS, SENSOR, SENSOR_PATH)
+        system.watch_name_owner(IMS, lambda o: self.ims_load() if o else self.drop_all("ims:"))
+        system.watch_name_owner(MM, lambda o: self.mm_load() if o else self.drop_all("mm:"))
+        session.watch_name_owner(AGENT, self.agent_changed)
+        try:  # omatel-agent then leaves the call screen to us
+            self.card = dbus.service.BusName(CARD, session, do_not_queue=True)
+        except dbus.DBusException:
+            self.card = None
+        self.changed()
+
+    # -- sources
+    def put(self, id_, number, incoming, state):
+        old = self.calls.get(id_)
+        if state == "ended":
+            return self.drop(id_)
+        if old is None:
+            number = str(number or "")
+            old = self.calls[id_] = {"id": id_, "number": number, "name": contact_name(number),
+                                     "incoming": bool(incoming), "state": "", "since": 0, "declined": False}
+            self.silenced = False
+        old["state"] = state
+        if state == "active" and not old["since"]:
+            old["since"] = int(time.time() * 1000)
+        self.changed()
+
+    def drop(self, id_):
+        c = self.calls.pop(id_, None)
+        if c:
+            if c["incoming"] and not c["since"] and not c["declined"] and not self.agent:
+                Ringer._run(["notify-send", "-a", "Phone", "Missed call", c["name"] or c["number"] or "Unknown number"])
+            self.changed()
+
+    def drop_all(self, prefix):
+        for id_ in [i for i in self.calls if i.startswith(prefix)]:
+            self.drop(id_)
+
+    def ims_load(self):
+        def got(calls):
+            for c in calls:
+                self.ims_added(c.get("uni", ""), c)
+        ask(self.system, IMS, IMS_PATH, IMS, "GetCalls", reply=got)
+
+    def ims_added(self, uni, p):
+        if uni:
+            state = IMS_STATES.get(str(p.get("state", "")), "incoming" if p.get("direction") == "incoming" else "dialing")
+            self.put("ims:" + uni, p.get("number"), p.get("direction") == "incoming", state)
+
+    def ims_state(self, uni, state, _reason):
+        c = self.calls.get("ims:" + uni)
+        if c and str(state) in IMS_STATES:
+            self.put(c["id"], None, None, IMS_STATES[str(state)])
+        elif c is None and str(state) != "terminated":
+            self.ims_load()
+
+    def ims_gone(self, uni):
+        self.drop("ims:" + uni)
+
+    def mm_load(self):
+        def got(objects):
+            for path, ifaces in objects.items():
+                for call in ifaces.get(VOICE, {}).get("Calls", []):
+                    self.mm_added(call)
+        ask(self.system, MM, MM_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", reply=got)
+
+    def mm_added(self, path):
+        def got(p):
+            self.put("mm:" + path, p.get("Number"), int(p.get("Direction", 0)) == 1, MM_STATES.get(int(p.get("State", 0)), "dialing"))
+        ask(self.system, MM, path, PROPS, "GetAll", "s", (CALL,), got)
+
+    def mm_state(self, _old, new, _reason, path=None):
+        c = self.calls.get("mm:" + path)
+        if c and int(new) in MM_STATES:
+            self.put(c["id"], None, None, MM_STATES[int(new)])
+
+    def agent_changed(self, owner):
+        self.agent = bool(owner)
+        self.changed()
+
+    # -- effects
+    def changed(self):
+        states = [c["state"] for c in self.calls.values()]
+        talking = any(s in TALK for s in states)
+        if talking != self.talking:
+            self.talking = talking
+            if not talking:
+                self.audio("SelectMode", dbus.UInt32(0))
+                self.muted = self.speaker = False
+            elif not self.speaker:
+                self.audio("SelectMode", dbus.UInt32(1))
+            self.proximity(talking)
+        ring = "incoming" in states and not talking and not self.agent and not self.silenced
+        self.ringer.start() if ring else self.ringer.stop()
+        self.inhibit(bool(states))
+        line = json.dumps({"calls": [{k: c[k] for k in ("id", "number", "name", "incoming", "state", "since")} for c in self.calls.values()],
+                           "muted": self.muted, "speaker": self.speaker, "near": self.near and talking})
+        if line != self.last:
+            self.last = line
+            self.out(line)
+
+    def audio(self, method, arg):
+        try:
+            sig = "u" if method == "SelectMode" else "b"
+            return bool(self.session.call_blocking(AUDIO, AUDIO_PATH, AUDIO, method, sig, (arg,), timeout=6))
+        except dbus.DBusException as e:
+            log(method + ": " + e.get_dbus_name())
+            return False
+
+    def inhibit(self, want):
+        if want and self.hold is None:
+            try:
+                self.hold = self.system.call_blocking(
+                    "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit", "ssss",
+                    ("sleep", "Nexus calls", "A call is ringing or running", "block"), timeout=3).take()
+            except dbus.DBusException as e:
+                log("sleep hold: " + e.get_dbus_name())
+        elif not want and self.hold is not None:
+            os.close(self.hold)
+            self.hold = None
+
+    def proximity(self, want):
+        if want == self.near_claimed:
+            return
+        self.near_claimed = want
+        self.near = False
+        ask(self.system, SENSOR, SENSOR_PATH, SENSOR, "ClaimProximity" if want else "ReleaseProximity")
+
+    def sensor(self, _iface, changed, _gone):
+        if "ProximityNear" in changed:
+            self.near = bool(changed["ProximityNear"])
+            self.changed()
+
+    # -- commands
+    def command(self, line):
+        word, _, rest = line.strip().partition(" ")
+        id_, _, extra = rest.partition(" ")
+        c = self.calls.get(id_)
+        if word == "accept" and c and c["state"] == "incoming":
+            # The earpiece must be selected before the voice starts.
+            self.ringer.stop()
+            self.silenced = True
+            self.audio("SelectMode", dbus.UInt32(1))
+            others = any(o["state"] == "active" for o in self.calls.values())
+            if id_.startswith("mm:") and others:
+                self.mm_voice("HoldAndAccept")
+            else:
+                self.call(id_, "Accept")
+        elif word == "hangup" and c:
+            c["declined"] = True
+            self.call(id_, "HangUp")
+        elif word == "dtmf" and c and re.fullmatch(r"[0-9*#]", extra):
+            self.call(id_, "SendDtmf", extra)
+        elif word == "mute":
+            if self.audio("MuteMic", rest == "on"):
+                self.muted = rest == "on"
+        elif word == "speaker":
+            if self.audio("EnableSpeaker", rest == "on"):
+                self.speaker = rest == "on"
+        elif word == "silence":
+            self.silenced = True
+        self.changed()
+
+    def call(self, id_, method, *args):
+        kind, _, ref = id_.partition(":")
+        def failed(e):
+            log(method + ": " + e.get_dbus_name())
+            if method == "Accept" and not self.talking:
+                self.audio("SelectMode", dbus.UInt32(0))
+        if kind == "ims":
+            target, args = (IMS, IMS_PATH, IMS, method), (ref,) + args
+        else:
+            target = (MM, ref, CALL, {"HangUp": "Hangup"}.get(method, method))
+        self.system.call_async(*target, "s" * len(args), args, lambda *a: None, failed)
+
+    def mm_voice(self, method):
+        def got(objects):
+            for path, ifaces in objects.items():
+                if VOICE in ifaces:
+                    ask(self.system, MM, path, VOICE, method)
+        ask(self.system, MM, MM_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", reply=got)
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    loop = GLib.MainLoop()
+    calls = Calls(dbus.SystemBus(), dbus.SessionBus(), out=lambda s: print(s, flush=True))
+
+    pending = b""
+
+    def readable(fd, _cond):
+        # Raw reads: a buffered reader would sit on the second of two lines.
+        nonlocal pending
+        data = os.read(fd, 4096)
+        if not data:
+            loop.quit()
+            return False
+        *lines, pending = (pending + data).split(b"\n")
+        for line in lines:
+            try:
+                calls.command(line.decode(errors="replace"))
+            except Exception as e:  # noqa: BLE001  one bad command must not end call control
+                log("command failed: " + type(e).__name__)
+        return True
+
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, readable)
+    try:
+        loop.run()
+    finally:
+        calls.ringer.stop()
+
+
+if __name__ == "__main__":
+    main()

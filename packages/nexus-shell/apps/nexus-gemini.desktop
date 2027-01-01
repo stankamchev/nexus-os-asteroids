@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini
+Exec=nexus-webapp https://gemini.google.com/app
+Icon=nexus-gemini
+Terminal=false
+Categories=Network;

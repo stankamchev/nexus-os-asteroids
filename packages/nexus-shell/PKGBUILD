@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-shell
+pkgver=0.7.5
+pkgrel=1
+pkgdesc="Nexus-OS phone session: Hyprland config, Quickshell interface, lock, keys and sleep"
+arch=(any)
+license=(MIT)
+depends=(nexus-device-asteroids hyprland quickshell uwsm sddm squeekboard foot brightnessctl grim jq
+         wireplumber libpulse networkmanager modemmanager bluez-utils gsettings-desktop-schemas glib2
+         ttf-jetbrains-mono-nerd noto-fonts python-dbus python-gobject
+         pipewire-audio sound-theme-freedesktop libnotify iio-sensor-proxy
+         wtype wf-recorder hyprsunset power-profiles-daemon python)
+optdepends=("feedbackd: vibrate and sound for calls and notifications"
+            "mise: install and update the coding agents")
+makedepends=(python-dbus python-gobject dbus)
+checkdepends=(lua)
+options=(!strip !debug)
+install=nexus-shell.install
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  install -Dm755 -t "$pkgdir/usr/bin" bin/*
+  install -Dm644 -t "$pkgdir/usr/share/nexus/hypr" hypr/hyprland.lua
+  install -Dm644 -t "$pkgdir/usr/share/nexus/hypr/modules" hypr/modules/*.lua
+  install -Dm644 -t "$pkgdir/usr/share/nexus/shell" shell/*.qml
+  install -Dm644 -t "$pkgdir/usr/share/nexus" assets/wallpaper.jpg assets/wallpaper-blur.jpg assets/foot.ini assets/keyboard.css
+  python3 assets/make-keyboards "$pkgdir/usr/share/nexus/keyboards"
+  install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" session/*.desktop
+  install -Dm644 -t "$pkgdir/usr/share/applications" apps/*.desktop
+  install -Dm644 session/nexus-lock.pam "$pkgdir/etc/pam.d/nexus-lock"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" systemd/nexus-session.service
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../nexus-session.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSE.omarchy "$pkgdir/usr/share/licenses/$pkgname/LICENSE.omarchy"
+}

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gmail
+Exec=nexus-webapp https://mail.google.com/
+Icon=nexus-gmail
+Terminal=false
+Categories=Network;

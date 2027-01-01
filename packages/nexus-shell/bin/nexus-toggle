@@ -1,0 +1,74 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-toggle NAME on|off: switch one quick setting.
+# nexus-toggle timeout SECONDS: screen timeout.
+set -u
+state=${XDG_STATE_HOME:-$HOME/.local/state}/nexus
+name=${1:-} want=${2:-}
+if [[ $name == timeout && $want =~ ^[0-9]+$ ]]; then
+  mkdir -p "$state"; echo "$want" > "$state/screen-timeout"; exit
+fi
+[[ $want == on || $want == off ]] || { echo "usage: nexus-toggle NAME on|off" >&2; exit 2; }
+on() { [[ $want == on ]]; }
+save() { mkdir -p "$state"; echo "$2" > "$state/$1"; }
+gsm() { nmcli -t -f NAME,TYPE con show | sed -n 's/:gsm$//p' | head -1; }
+# The radio block is what survives a restart.
+bt() { if on; then rfkill unblock bluetooth; sleep 0.5; bluetoothctl power on; else bluetoothctl power off; rfkill block bluetooth; fi; }
+case $name in
+  wifi) nmcli radio wifi "$want" ;;
+  data)
+    # Only the data connection. "radio wwan off" would switch the modem off,
+    # and calls and texts with it.
+    con=$(gsm); [[ -n $con ]] || { echo "no mobile connection set up" >&2; exit 1; }
+    if on; then
+      nmcli radio wwan on; nmcli con mod "$con" connection.autoconnect yes; nmcli -w 40 con up "$con"
+    else
+      nmcli con mod "$con" connection.autoconnect no; nmcli con down "$con"
+    fi ;;
+  bluetooth) bt ;;
+  airplane)
+    if on; then
+      was=on
+      [[ $(nmcli radio wifi) == enabled ]] && was+=" wifi"
+      bluetoothctl show | grep -q 'Powered: yes' && was+=" bluetooth"
+      save airplane "$was"
+      nmcli radio wifi off; nmcli radio wwan off; bluetoothctl power off
+    else
+      was=$(cat "$state/airplane" 2>/dev/null); save airplane off
+      nmcli radio wwan on
+      [[ $was == *wifi* ]] && nmcli radio wifi on
+      [[ $was == *bluetooth* ]] && { want=on; bt; }
+    fi ;;
+  hotspot)
+    # Wi-Fi goes back to off afterwards if it was off before.
+    if on; then
+      save hotspot-wifi "$(nmcli radio wifi)"
+      nmcli radio wifi on
+      for _ in 1 2 3 4 5 6; do nmcli -t -f DEVICE,STATE dev | grep -q '^wlan0:unavailable' || break; sleep 0.5; done
+      nmcli -w 25 device wifi hotspot con-name Hotspot ssid Nexus-3a
+    else
+      nmcli con down Hotspot; rc=$?
+      [[ $(cat "$state/hotspot-wifi" 2>/dev/null) == disabled ]] && nmcli radio wifi off
+      exit "$rc"
+    fi ;;
+  nfc) if on; then rfkill unblock nfc; else rfkill block nfc; fi ;;
+  location) nexus-gnss "$want" ;;
+  saver) if on; then powerprofilesctl set power-saver; else powerprofilesctl set balanced; fi ;;
+  torch) if on; then brightnessctl -q -d white:torch set 100%; else brightnessctl -q -d white:torch set 0; fi ;;
+  glyph)
+    level=0; on && level=60%
+    for l in /sys/class/leds/white:glyph-*; do brightnessctl -q -d "${l##*/}" set "$level" & done; wait ;;
+  night) pkill -u "$(id -u)" -x hyprsunset; if on; then setsid -f hyprsunset -t 4000 >/dev/null 2>&1; fi ;;
+  dark) if on; then v=prefer-dark; else v=prefer-light; fi; gsettings set org.gnome.desktop.interface color-scheme "$v" ;;
+  mic|sound)
+    if [[ $name == mic ]]; then dev=@DEFAULT_AUDIO_SOURCE@; else dev=@DEFAULT_AUDIO_SINK@; fi
+    if on; then wpctl set-mute "$dev" 0; else wpctl set-mute "$dev" 1; fi ;;
+  awake) save stay-awake "$want" ;;
+  dnd|rotate) save "$name" "$want" ;;
+  record)
+    if on; then
+      mkdir -p "$HOME/Videos/Recordings"
+      setsid -f wf-recorder -r 30 -f "$HOME/Videos/Recordings/$(date +%F_%H-%M-%S).mp4" >/dev/null 2>&1
+    else pkill -INT -u "$(id -u)" -x wf-recorder; fi ;;
+  *) echo "nexus-toggle: unknown setting $name" >&2; exit 2 ;;
+esac

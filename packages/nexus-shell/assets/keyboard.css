@@ -1,0 +1,32 @@
+/* Nexus-OS look for squeekboard: dark green-grey keys, sand letters, corner brackets */
+sq_view {
+  font-weight: 500;
+  font-family: "Noto Sans", "JetBrainsMono Nerd Font", sans-serif;
+  font-size: 1.35em;
+  color: #E3BC87;
+  background-color: #121513;
+  background-image:
+    linear-gradient(#B98A4E, #B98A4E), linear-gradient(#B98A4E, #B98A4E),
+    linear-gradient(#B98A4E, #B98A4E), linear-gradient(#B98A4E, #B98A4E),
+    linear-gradient(#B98A4E, #B98A4E), linear-gradient(#B98A4E, #B98A4E),
+    linear-gradient(#B98A4E, #B98A4E), linear-gradient(#B98A4E, #B98A4E);
+  background-size: 24px 3px, 3px 20px, 24px 3px, 3px 20px, 24px 3px, 3px 20px, 24px 3px, 3px 20px;
+  background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1px #3B3A2E;
+}
+sq_button {
+  color: #E3BC87;
+  background: #1E2320;
+  border: 1px solid #4A4A3A;
+  border-radius: 5px;
+  margin: 2.5px;
+  box-shadow: none;
+}
+sq_button.side, sq_button.symside, sq_button.word, sq_button.globe { background: #161A18; }
+sq_button.word, sq_button.symside { font-size: 0.7em; }
+sq_button.globe { font-size: 0.85em; }
+sq_button.act { font-size: 0.55em; color: #B98A4E; background: #161A18; border-color: #33382F; }
+sq_button.spaceline { color: #C8924C; font-size: 1.1em; }
+sq_button.enter { color: #121513; background: #C8924C; border-color: #C8924C; }
+sq_button:active, sq_button.latched, sq_button.locked { color: #121513; background: #D99B4E; }

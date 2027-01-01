@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube
+Exec=nexus-webapp https://m.youtube.com/
+Icon=nexus-youtube
+Terminal=false
+Categories=Network;

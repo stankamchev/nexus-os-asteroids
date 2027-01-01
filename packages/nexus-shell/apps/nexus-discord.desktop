@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Discord
+Exec=nexus-webapp https://discord.com/channels/@me
+Icon=nexus-discord
+Terminal=false
+Categories=Network;

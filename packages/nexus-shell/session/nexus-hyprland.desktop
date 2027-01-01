@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Nexus-OS (compositor)
+Comment=Started by nexus.desktop through uwsm
+Exec=/usr/lib/nexus/asteroids-hyprland-watchdog --config /usr/share/nexus/hypr/hyprland.lua
+Type=Application
+DesktopNames=Hyprland
+NoDisplay=true

@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Turn the screen with the phone while this runs; upright again at the end.
+turn() {
+  hyprctl eval "hl.monitor({ output = 'DSI-1', mode = '1080x2392@120', position = '0x0', scale = '2.666667', transform = $1 }); hl.config({ input = { touchdevice = { transform = $1, output = 'DSI-1' } } })" >/dev/null
+}
+exec 3< <(exec stdbuf -oL monitor-sensor --accel)
+sensor=$!
+trap 'kill "$sensor" 2>/dev/null; turn 0; exit 0' TERM INT HUP
+now=0
+while read -r line <&3; do
+  case $line in
+    *normal*) t=0 ;; *left-up*) t=1 ;; *right-up*) t=3 ;; *) continue ;;
+  esac
+  [[ $t == "$now" ]] || { now=$t; turn "$t"; }
+done
+turn 0

@@ -1,0 +1,50 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-agent on a made-up phone: mise launchers that may point at nothing.
+set -u
+cd "$(dirname "$0")/.."; here=$PWD
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export HOME=$t T=$t; unset XDG_CONFIG_HOME
+mkdir -p "$t/fake" "$t/.local/share/mise/shims" "$t/active" "$t/down" "$t/in"
+cat > "$t/fake/mise" <<'M'
+#!/bin/bash
+me=${0##*/}; n() { [[ $1 == antigravity-cli ]] && echo agy || echo "$1"; }
+if [[ $me != mise ]]; then # called through a launcher
+  [[ -e $T/active/$me ]] || { echo "No version is set for shim: $me" >&2; exit 1; }
+  case "$*" in *status|"auth list"|"login --status") [[ -e $T/in/$me ]] && echo "1 credentials"; [[ -e $T/in/$me ]]; exit ;; "auth login"|login) [[ -e $T/refuse ]] || touch "$T/in/$me"; exit ;; esac
+  exit 0
+fi
+case $1 in
+  which) [[ -e $T/active/$2 ]] ;;
+  ls) a=$(n "$4"); [[ -e $T/down/$a ]] && echo "[{\"version\":\"1.9.0\"},{\"version\":\"$(cat "$T/down/$a")\"}]" || echo "[]" ;;
+  use) spec=${4}; a=$(n "${spec%@*}"); echo "$spec" >> "$T/used"; [[ -e $T/nonet ]] && { echo "no network"; exit 1; }; echo x > "$T/down/$a"; touch "$T/active/$a"; echo "installed $spec" ;;
+esac
+M
+printf '#!/bin/sh\n[ -e $T/offline ] && echo limited || echo full\n' > "$t/fake/nmcli"
+printf '#!/bin/sh\necho "$*" >> $T/ipc\n' > "$t/fake/nexus-ipc"
+printf '#!/bin/bash\nprintf "%%s|" "$@" >> $T/foot; echo >> $T/foot\n' > "$t/fake/foot"
+chmod +x "$t"/fake/*; for a in claude agy codex opencode; do ln -s ../../../../fake/mise "$t/.local/share/mise/shims/$a"; done
+export PATH=$t/fake:/usr/bin
+a() { bash "$here/bin/nexus-agent" "$@"; }
+list() { a --list | sort | tr '\n' ' '; }
+is() { [[ "$1" == "$2" ]] || { echo "FAIL: $3: expected [$2], got [$1]"; exit 1; }; }
+echo 2.1.0 > "$t/down/claude"; echo 1.6.7 > "$t/down/agy"; touch "$t/in/agy"
+is "$(list)" "active= agy=asleep claude=asleep codex=missing opencode=missing " "launchers without a program"
+is "$(a --which)" "" "nothing active"
+a "hello"; is "$(cat "$t/ipc")" "details agent" "asking with no agent opens the setup"
+a --install agy >/dev/null; is "$(tail -1 "$t/used")" "antigravity-cli@1.6.7" "a downloaded agent is not downloaded again"
+a --install codex >/dev/null; is "$(tail -1 "$t/used")" "codex@latest" "a missing one is"
+a --install claude latest >/dev/null; is "$(tail -1 "$t/used")" "claude@latest" "update"
+is "$(list)" "active= agy=ready claude=signedout codex=signedout opencode=missing " "installed"
+touch "$t/offline"; is "$(list)" "active= agy=ready claude=unchecked codex=unchecked opencode=missing " "without internet"; rm "$t/offline"
+touch "$t/refuse"; echo | a --signin claude >/dev/null; is "$(a --which)" "" "a failed sign-in activates nothing"; rm "$t/refuse"
+a --signin claude >/dev/null; is "$(a --which)" claude "the first sign-in becomes active"
+a --use agy; is "$(a --which)" agy "choosing another"
+a --signin codex >/dev/null; is "$(a --which)" agy "a later sign-in does not take over"
+a --use opencode 2>/dev/null && { echo "FAIL: a missing agent cannot be active"; exit 1; }
+a --use "../x" 2>/dev/null && { echo "FAIL: an unknown name is refused"; exit 1; }
+a "do it; rm x"; is "$(tail -1 "$t/foot" | sed 's/.*NEXUS-OS|//')" "agy|--prompt-interactive|do it; rm x|" "the message stays one argument"
+a; is "$(tail -1 "$t/foot" | sed 's/.*NEXUS-OS|//')" "agy|" "no message"
+touch "$t/nonet"; rm "$t/down/opencode" 2>/dev/null; a --install opencode >/dev/null && { echo "FAIL: a failed install must say so"; exit 1; }
+rm "$t/active/agy"; is "$(a --which)" "" "an agent that vanished is not active"
+echo "nexus-agent tests passed"

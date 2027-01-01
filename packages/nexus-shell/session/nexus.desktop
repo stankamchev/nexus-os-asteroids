@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Nexus-OS
+Comment=Nexus-OS phone session (Hyprland, uwsm)
+Exec=env NEXUS_SESSION=1 uwsm start -g -1 -e -D Hyprland nexus-hyprland.desktop
+TryExec=uwsm
+Type=Application

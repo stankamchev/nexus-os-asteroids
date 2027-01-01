@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-back CLASS: back inside an app. Hides the keyboard, else goes back a
+# page. Prints "home" when the shell should show the home screen instead.
+nexus-osk hide && exit 0
+case ${1:-} in
+  ''|foot|footclient|nexus-agent|Alacritty|kitty|com.mitchellh.ghostty) echo home ;;
+  brave*|chrom*|google-chrome*|firefox*|org.gnome.Nautilus|org.gnome.Epiphany) wtype -M alt -k Left -m alt ;;
+  *) wtype -k Escape ;;
+esac

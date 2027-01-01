@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-wifi list | connect SSID (password on stdin; empty for a known or open
+# network) | forget SSID
+set -u
+known() { nmcli -t -f TYPE,NAME con show | sed -n 's/^802-11-wireless://p' | sed 's/\\\(.\)/\1/g'; }
+case ${1:-} in
+  list)
+    k=$(known)
+    # Strongest entry per name: "USED|SIGNAL|LOCKED|KNOWN|SSID"
+    nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list --rescan "${2:-auto}" 2>/dev/null |
+      while IFS=: read -r used signal sec ssid; do
+        [[ -n $ssid ]] || continue
+        ssid=$(sed 's/\\\(.\)/\1/g' <<<"$ssid")
+        [[ $used == '*' ]] && u=1 || u=0
+        [[ -n $sec ]] && s=1 || s=0
+        grep -Fxq -- "$ssid" <<<"$k" && n=1 || n=0
+        printf '%s|%s|%s|%s|%s\n' "$u" "$signal" "$s" "$n" "$ssid"
+      done | sort -t'|' -k1,1nr -k2,2nr | awk '{ s = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|[^|]*\|/, "", s) } !seen[s]++' ;;
+  connect)
+    IFS= read -r pw || true
+    if [[ -z $pw ]]; then
+      if known | grep -Fxq -- "$2"; then out=$(nmcli -w 25 con up id "$2" 2>&1); rc=$?
+      else out=$(nmcli -w 25 dev wifi connect "$2" 2>&1 </dev/null); rc=$?; fi
+    else
+      # The password goes in on stdin, never in the process list.
+      out=$(printf '%s\n' "$pw" | nmcli --ask -w 25 dev wifi connect "$2" 2>&1); rc=$?
+    fi
+    if ((rc == 0)); then echo connected
+    elif grep -qiE 'secret|password|wireless-security' <<<"$out"; then echo "wrong password"
+    else echo "could not connect"; fi
+    exit "$rc" ;;
+  forget) nmcli con delete id "$2" ;;
+  *) echo "usage: nexus-wifi list|connect SSID|forget SSID" >&2; exit 2 ;;
+esac

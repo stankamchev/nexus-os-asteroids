@@ -1,0 +1,29 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Suspend if nothing speaks against it, wait for the resume, and print why it
+# woke: "power" (light the screen), "other" (stay dark) or "refused: REASON".
+# The caller makes sure the screen is off and locked first.
+set -u
+refuse() { echo "refused: $1"; exit 1; }
+awake=${XDG_STATE_HOME:-$HOME/.local/state}/nexus/stay-awake
+[[ -e $awake && $(<"$awake") != off ]] && refuse "stay awake is on"
+[[ -n $(ss -Htn state established '( sport = :22 )' 2>/dev/null) ]] && refuse "an SSH session is open"
+who=$(busctl --system --json=short call org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager ListInhibitors 2>/dev/null |
+  jq -r '[.data[0][] | select(.[3]=="block" and (.[0]|split(":")|index("sleep")!=null)) | .[1]][0] // empty')
+[[ -n $who ]] && refuse "$who is holding sleep"
+pactl list short sinks 2>/dev/null | grep -q 'RUNNING$' && refuse "audio is playing"
+mmcli -m any --voice-list-calls 2>/dev/null | grep -q '/Call/' && refuse "a call is active"
+[[ ${1:-} == --check ]] && { echo ok; exit 0; }
+
+ok=/sys/power/suspend_stats/success; before=$(<"$ok")
+systemctl suspend || refuse "systemctl suspend failed"
+for ((i = 0; i < 60; i++)); do
+  sleep 0.5
+  if [[ $(<"$ok") != "$before" ]]; then
+    irq=$(cat /sys/power/pm_wakeup_irq 2>/dev/null)
+    if [[ -n $irq ]] && awk -v i="$irq:" '$1==i' /proc/interrupts | grep -q 'pmic_pwrkey'; then echo power; else echo other; fi
+    exit 0
+  fi
+done
+refuse "the phone did not suspend"

@@ -1,0 +1,9 @@
+# Hyprland may re-read its settings while they are being replaced and then shows
+# an error until the next reload. So reload once everything is in place.
+post_upgrade() {
+  local d
+  for d in /run/user/*/hypr/*; do
+    [ -S "$d/.socket.sock" ] || continue
+    XDG_RUNTIME_DIR=${d%/hypr/*} HYPRLAND_INSTANCE_SIGNATURE=${d##*/} timeout 5 hyprctl reload >/dev/null 2>&1 || :
+  done
+}

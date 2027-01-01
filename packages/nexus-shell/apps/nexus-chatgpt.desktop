@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ChatGPT
+Exec=nexus-webapp https://chatgpt.com/
+Icon=nexus-chatgpt
+Terminal=false
+Categories=Network;

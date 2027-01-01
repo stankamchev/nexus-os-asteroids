@@ -1,0 +1,89 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The user's coding agent. It opens in a terminal and keeps its own permission
+# prompts.
+#   nexus-agent [TEXT]            open the active agent, with a first message
+#   nexus-agent --which           name the active agent, if it can start
+#   nexus-agent --list            every agent: missing asleep signedout unchecked ready
+#   nexus-agent --install NAME [latest]
+#   nexus-agent --login NAME      sign in, in a terminal
+#   nexus-agent --use NAME        make it the active one (~/.config/nexus/agent)
+set -u
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+file=${XDG_CONFIG_HOME:-$HOME/.config}/nexus/agent
+all=(claude agy codex opencode)
+
+tool() { case $1 in agy) echo antigravity-cli ;; claude|codex|opencode) echo "$1" ;; *) return 1 ;; esac; }
+title() { case $1 in claude) echo "Claude Code" ;; agy) echo Antigravity ;; codex) echo Codex ;; *) echo OpenCode ;; esac; }
+# mise leaves launchers behind for programs that are not there.
+runs() {
+  local p; p=$(command -v "$1") || return 1
+  [[ $(readlink -f "$p") != */mise ]] || (cd "$HOME" && mise which "$1") >/dev/null 2>&1
+}
+downloaded() { mise ls --installed --json "$(tool "$1")" 2>/dev/null | jq -r '.[-1].version // empty' 2>/dev/null; }
+signed() {
+  case $1 in
+    claude) timeout 20 claude auth status ;;
+    agy) timeout 20 agy login --status ;;
+    codex) timeout 20 codex login status ;;
+    opencode) timeout 20 opencode auth list | grep -qE '[1-9][0-9]* credential' ;;
+  esac </dev/null >/dev/null 2>&1
+}
+online() { [[ $(nmcli -t -f CONNECTIVITY general 2>/dev/null) == full ]]; }
+state() {
+  if ! runs "$1"; then [[ -n $(downloaded "$1") ]] && echo asleep || echo missing
+  elif signed "$1"; then echo ready
+  # Without internet an agent may call itself signed out.
+  elif online; then echo signedout
+  else echo unchecked; fi
+}
+active() { local a; a=$(cat "$file" 2>/dev/null) && tool "$a" >/dev/null && runs "$a" && echo "$a"; }
+use() { mkdir -p "${file%/*}" && echo "$1" > "$file.new" && mv "$file.new" "$file"; }
+terminal() { exec foot -c "${NEXUS_SHARE:-/usr/share/nexus}/foot.ini" -a nexus-agent -T "AGENT_CLI // NEXUS-OS" "$@"; }
+
+cmd=${1:-} name=${2:-}
+case $cmd in
+  --install|--login|--signin|--use) tool "$name" >/dev/null || { echo "unknown agent: $name" >&2; exit 2; } ;;
+esac
+case $cmd in
+  --which) active; exit ;;
+  --list)
+    echo "active=$(active)"
+    for a in "${all[@]}"; do { s=$(state "$a"); echo "$a=$s"; } & done
+    wait; exit 0 ;;
+  --install)
+    command -v mise >/dev/null || { echo "mise is not installed"; exit 1; }
+    cd "$HOME" || exit 1
+    v=; [[ ${3:-} == latest ]] || v=$(downloaded "$name")
+    mise use --yes -g "$(tool "$name")@${v:-latest}" 2>&1 || exit 1
+    runs "$name" || { echo "it was installed but does not start"; exit 1; }
+    exit 0 ;;
+  --use)
+    runs "$name" || { echo "$name is not installed" >&2; exit 1; }
+    use "$name"; exit ;;
+  --login) terminal "$0" --signin "$name" ;;
+  --signin) # inside the terminal
+    cd "$HOME" || exit 1
+    printf '\e[33m%s // SIGN IN\e[0m\n\nYour browser opens. Sign in there and allow access.\nIf the page shows a code, copy it and paste it here.\n\n' "$(title "$name")"
+    case $name in
+      claude) claude auth login ;;
+      agy) agy login ;;
+      codex) codex login ;;
+      opencode) opencode auth login ;;
+    esac
+    if signed "$name"; then
+      [[ -n $(active) ]] || use "$name"
+      nexus-ipc details agent; exit 0
+    fi
+    printf '\n\e[33mNot signed in yet.\e[0m Press Enter to go back.\n'; read -r
+    nexus-ipc details agent; exit 1 ;;
+esac
+
+agent=$(active) || { nexus-ipc details agent; exit 1; }
+cd "$HOME" || exit 1
+[[ -n $cmd ]] || terminal "$agent"
+case $agent in
+  opencode) terminal opencode --prompt "$cmd" ;;
+  agy) terminal agy --prompt-interactive "$cmd" ;;
+  *) terminal "$agent" -- "$cmd" ;;
+esac

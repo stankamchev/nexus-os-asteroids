@@ -1,0 +1,29 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The on-screen keyboard: run | hide | toggle | next (language) | paste
+set -u
+share=${NEXUS_SHARE:-/usr/share/nexus}
+osk() { busctl --user "$1" sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 "${@:2}" 2>/dev/null; }
+case ${1:-run} in
+  run)
+    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+    # A config folder of its own, so the look applies to the keyboard only.
+    d=${XDG_RUNTIME_DIR:?}/nexus-osk; mkdir -p "$d/gtk-3.0"
+    ln -sfn "$share/keyboard.css" "$d/gtk-3.0/gtk.css"
+    ln -sfn "${XDG_CONFIG_HOME:-$HOME/.config}/dconf" "$d/dconf"
+    export XDG_CONFIG_HOME=$d SQUEEKBOARD_KEYBOARDSDIR=$share/keyboards GTK_THEME=Adwaita:dark
+    exec squeekboard ;;
+  hide) [[ $(osk get-property Visible) == "b true" ]] || exit 1; osk call SetVisible b false ;;
+  toggle) if [[ $(osk get-property Visible) == "b true" ]]; then v=false; else v=true; fi; osk call SetVisible b "$v" ;;
+  next)
+    cur=$(gsettings get org.gnome.desktop.input-sources sources)
+    new=$(python3 -c 'import ast,sys; s=ast.literal_eval(sys.argv[1]); print(s[1:]+s[:1])' "$cur") || exit 1
+    gsettings set org.gnome.desktop.input-sources sources "$new"
+    nexus-ipc toast "KEYS // $(sed -n "s/^\[('xkb', '\([^']*\)').*/\1/p" <<<"$new" | tr a-z A-Z)" ;;
+  paste)
+    case $(hyprctl activewindow -j | jq -r '.class // ""') in
+      foot|footclient|nexus-agent|Alacritty|kitty|com.mitchellh.ghostty) wtype -M ctrl -M shift v -m shift -m ctrl ;;
+      *) wtype -M ctrl v -m ctrl ;;
+    esac ;;
+  *) echo "usage: nexus-osk run|hide|toggle|next|paste" >&2; exit 2 ;;
+esac

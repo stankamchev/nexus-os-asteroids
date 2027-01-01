@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# What the hardware keys do. Which press means what: hypr/modules/keys.lua.
+case ${1:-} in
+  power) exec nexus-ipc powerKey ;;
+  menu) exec nexus-ipc powerHeld ;;
+  quieter) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; nexus-ipc volume ;;
+  louder) wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+; nexus-ipc volume ;;
+  screenshot)
+    d=$HOME/Pictures/Screenshots; mkdir -p "$d"
+    # grim never returns while the screen is dark
+    timeout 5 grim "$d/$(date +%F_%H-%M-%S).png" && nexus-ipc toast "Screenshot saved" ;;
+  *) echo "usage: nexus-key power|menu|quieter|louder|screenshot" >&2; exit 2 ;;
+esac

@@ -1,0 +1,25 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Choose what the phone logs in to. Run as root; takes effect at the next login.
+#   nexus-session try    Nexus until the next restart, then the previous session
+#   nexus-session keep   Nexus from now on
+#   nexus-session off    the previous session
+#   nexus-session status
+#   nexus-session boot   used by nexus-session.service before the login manager
+set -eu
+root=${NEXUS_ROOT:-}
+conf=$root/etc/sddm.conf.d/zz-nexus.conf
+keep=$root/var/lib/nexus/session-keep
+write() { mkdir -p "${conf%/*}"; printf '[Autologin]\nSession=nexus.desktop\n' > "$conf"; }
+case ${1:-status} in
+  try) rm -f "$keep"; write ;;
+  keep) mkdir -p "${keep%/*}"; : > "$keep"; write ;;
+  off)
+    # Without another session this would leave no way to log in.
+    ls "$root"/usr/share/wayland-sessions/*.desktop 2>/dev/null | grep -qv '/nexus[^/]*$' || [ -n "$root" ] ||
+      { echo "nexus-session: no other session is installed" >&2; exit 1; }
+    rm -f "$keep" "$conf" ;;
+  boot) [ -e "$keep" ] || rm -f "$conf" ;;
+  status) if [ -e "$keep" ]; then echo keep; elif [ -e "$conf" ]; then echo try; else echo off; fi ;;
+  *) echo "usage: nexus-session try|keep|off|status" >&2; exit 2 ;;
+esac

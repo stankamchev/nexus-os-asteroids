@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# nexus-ipc FUNCTION [ARG...]: call the running shell.
+exec quickshell ipc -p "${NEXUS_SHELL:-/usr/share/nexus/shell}" call nexus "$@"

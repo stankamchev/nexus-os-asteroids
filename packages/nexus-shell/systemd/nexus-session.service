@@ -1,0 +1,11 @@
+[Unit]
+Description=Return to the previous login session after a Nexus trial
+Before=display-manager.service sddm.service
+ConditionPathExists=/etc/sddm.conf.d/zz-nexus.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nexus-session boot
+
+[Install]
+WantedBy=multi-user.target

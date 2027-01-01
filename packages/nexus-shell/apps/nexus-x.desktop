@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=X
+Exec=nexus-webapp https://x.com/
+Icon=nexus-x
+Terminal=false
+Categories=Network;

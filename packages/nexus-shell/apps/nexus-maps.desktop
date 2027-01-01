@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Google Maps
+Exec=nexus-webapp https://www.google.com/maps
+Icon=nexus-maps
+Terminal=false
+Categories=Network;

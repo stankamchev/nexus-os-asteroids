@@ -1,0 +1,162 @@
+pragma Singleton
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Hyprland
+import Quickshell.Services.UPower
+import Quickshell.Services.Pipewire
+
+// Phone state and the commands that change it
+Singleton {
+  id: root
+  property bool screenOn: true
+  property bool locked: false
+  // Every switch as nexus-state reports it, and the ones still changing
+  property var sw: ({})
+  property var waiting: ({})
+  readonly property bool wifi: sw.wifi === "on"
+  readonly property bool data: sw.data === "on"
+  readonly property bool stayAwake: sw.awake === "on"
+  readonly property int timeout: parseInt(sw.timeout) || 60
+  property string wifiName: ""
+  property string carrier: ""
+  property string tech: ""
+  property int signal: 0
+  property real brightness: 0.5
+  property string toast: ""
+  property var info: ({})
+  property int temp: 0
+  property int failed: 0
+  property int updates: 0
+  property string agent: ""      // the active one, if it can start
+  property bool agentKnown: false
+  signal needAgent()
+  property bool listening: false
+  property string voice: ""
+  readonly property var bat: UPower.displayDevice
+  readonly property int battery: bat && bat.ready ? Math.round(bat.percentage * 100) : 0
+  readonly property bool charging: bat && bat.ready && (bat.state === UPowerDeviceState.Charging || bat.state === UPowerDeviceState.FullyCharged)
+  readonly property var sink: Pipewire.defaultAudioSink
+  readonly property real volume: sink && sink.audio ? sink.audio.volume : 0
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/nexus"
+  readonly property bool demo: Quickshell.env("NEXUS_TEST") === "1"
+
+  PwObjectTracker { objects: [root.sink] }
+  function setVolume(v) { if (sink && sink.audio) sink.audio.volume = v }
+  function setBrightness(v) {
+    brightness = v
+    if (!demo) Quickshell.execDetached(["brightnessctl", "-q", "-c", "backlight", "set", Math.max(1, Math.round(v * 100)) + "%"])
+  }
+  function run(cmd) { if (!demo) Quickshell.execDetached(cmd); refreshSoon.restart() }
+  function flip(name) {
+    const want = sw[name] === "on" ? "off" : "on"
+    sw = Object.assign({}, sw, { [name]: want })
+    waiting = Object.assign({}, waiting, { [name]: { want: want, until: Date.now() + (["data", "hotspot", "airplane", "location"].includes(name) ? 30000 : 6000) } })
+    run(["sh", "-c", 'nexus-toggle "$1" "$2" >/dev/null 2>&1 || nexus-ipc toast "$1 // FAILED"', "sh", name, want])
+  }
+  function nextTimeout() {
+    const steps = [30, 60, 120, 300, 600], next = steps[(steps.indexOf(timeout) + 1) % steps.length]
+    sw = Object.assign({}, sw, { timeout: String(next) })
+    run(["nexus-toggle", "timeout", String(next)])
+  }
+  function screenshot() {
+    run(["sh", "-c", 'sleep 0.6; d=$HOME/Pictures/Screenshots; mkdir -p "$d"; f=$d/$(date +%F_%H-%M-%S).png; grim "$f" && nexus-ipc toast "SCREENSHOT SAVED"'])
+  }
+  property bool volumeShown: false
+  function showVolume() { volumeShown = true; volumeTimer.restart() }
+  Timer { id: volumeTimer; interval: 1800; onTriggered: root.volumeShown = false }
+  function say(t) { toast = t; toastTimer.restart() }
+  // One short buzz, or two long ones with a warning sound. Muting the phone mutes the sound.
+  property double buzzed: 0
+  function buzz(loud, silent) {
+    if (Date.now() - buzzed < 2500 && !loud) return
+    buzzed = Date.now()
+    if (loud) run(["fbcli", "-E", "message-new-sms", "-S", "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"])
+    else run(["fbcli", "-E", "message-new-instant"].concat(silent ? ["-P", "quiet"] : []))
+  }
+  function ask(text) { if (agentKnown && agent === "") needAgent(); else run(["nexus-agent", text]) }
+  function toggleVoice() { run(["voxtype", "record", "toggle"]) }
+  function home() { Hyprland.dispatch("hl.dsp.focus({ workspace = '1' })") }
+  function launch(entry) {
+    // Every app gets a workspace of its own; workspace 1 stays the home screen.
+    Hyprland.dispatch("hl.dsp.focus({ workspace = 'emptynm' })")
+    entry.execute()
+  }
+  function dpms(on) {
+    screenOn = on
+    panel(on)
+    if (on) refresh()
+  }
+  // Hyprland gives up when an app keeps drawing as the panel goes off, and then
+  // believes it is off. Look at the panel itself, and ask again if it is lit.
+  property bool panelOn: true
+  property int panelTries: 0
+  function panel(on) { panelOn = on; panelTries = 0; panelAgain.stop(); sendPanel(on); if (on) panelLook.stop(); else panelLook.restart() }
+  function sendPanel(on) { Hyprland.dispatch("hl.dsp.dpms({ action = '" + (on ? "enable" : "disable") + "' })") }
+  Timer { id: panelLook; interval: 1500; onTriggered: if (!root.panelOn) panelState.running = true }
+  Timer { id: panelAgain; interval: 150; onTriggered: if (!root.panelOn) { root.sendPanel(false); panelLook.restart() } }
+  Process {
+    id: panelState
+    command: ["sh", "-c", 'cat ${NEXUS_PANEL:-/sys/class/drm/card*-DSI-*/dpms}']
+    stdout: StdioCollector {
+      onStreamFinished: if (text.trim() === "On" && !root.panelOn && root.panelTries < 4) { root.panelTries++; root.sendPanel(true); panelAgain.restart() }
+    }
+  }
+  function refresh() { if (!probe.running) probe.running = true }
+
+  Timer { id: toastTimer; interval: 1800; onTriggered: root.toast = "" }
+  Timer { id: refreshSoon; interval: 900; onTriggered: root.refresh() }
+  Timer { interval: 20000; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
+  Process {
+    id: probe
+    command: ["nexus-state"]
+    property var seen: ({})
+    onStarted: seen = {}
+    onExited: {
+      // A switch that was just tapped keeps its new state until it is reached.
+      const w = {}, got = Object.assign({}, seen)
+      for (const k in root.waiting) if (got[k] !== root.waiting[k].want && Date.now() < root.waiting[k].until) { w[k] = root.waiting[k]; got[k] = w[k].want }
+      root.waiting = w; root.sw = got
+      if (Object.keys(w).length) refreshSoon.restart()
+    }
+    stdout: SplitParser {
+      onRead: line => {
+        const i = line.indexOf("="), k = line.slice(0, i), v = line.slice(i + 1)
+        probe.seen[k] = v
+        if (k === "wifiName") root.wifiName = v
+        else if (k === "carrier") root.carrier = v === "--" ? "" : v
+        else if (k === "tech") root.tech = v.includes("5gnr") ? "5G" : v.includes("lte") ? "LTE" : v === "--" ? "" : v.toUpperCase()
+        else if (k === "signal") root.signal = parseInt(v) || 0
+        else if (k === "temp") root.temp = Math.round((parseInt(v) || 0) / 1000)
+        else if (k === "failed") root.failed = parseInt(v) || 0
+        else if (k === "voice") { root.voice = v; root.listening = /record|listen/i.test(v) }
+        else if (k === "mem" || k === "up") root.info = Object.assign({}, root.info, { [k]: v })
+        else if (k === "light" && v !== "") root.brightness = parseInt(v) / 100
+      }
+    }
+  }
+
+  // Things that rarely change
+  Timer { interval: 3600000; running: true; repeat: true; triggeredOnStart: true; onTriggered: slow.running = true }
+  Timer { interval: 1000; running: root.listening && root.screenOn; repeat: true; onTriggered: root.refresh() }
+  Process {
+    id: slow
+    command: ["sh", "-c", `
+      echo "user=$(id -un)"
+      echo "host=$(tr -d '\\0' < /proc/device-tree/model 2>/dev/null || uname -n)"
+      echo "kernel=$(uname -r | cut -d- -f1,2)"
+      echo "arch=$(uname -m)"
+      echo "pkgs=$(pacman -Qq 2>/dev/null | wc -l)"
+      echo "updates=$(pacman -Qu 2>/dev/null | grep -vc '\\[ignored\\]')"
+      echo "agent=$(nexus-agent --which 2>/dev/null)"
+    `]
+    stdout: SplitParser {
+      onRead: line => {
+        const i = line.indexOf("="), k = line.slice(0, i), v = line.slice(i + 1)
+        if (k === "updates") root.updates = parseInt(v) || 0
+        else if (k === "agent") { root.agent = v; root.agentKnown = true }
+        else root.info = Object.assign({}, root.info, { [k]: v })
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Run the Nexus shell and start it again if it crashes. A crash while locked
+# stays locked: the new shell asks to take the lock over.
+conf=${NEXUS_SHELL:-/usr/share/nexus/shell}
+marker=${XDG_RUNTIME_DIR:-/tmp}/nexus-started
+if [ -e "$marker" ]; then export NEXUS_RESTARTED=1; fi
+: > "$marker"
+# Only one of these: after a compositor restart, replace the old one.
+pidfile=${XDG_RUNTIME_DIR:-/tmp}/nexus-shell.pid
+old=$(cat "$pidfile" 2>/dev/null)
+if [ -n "$old" ] && [ "$old" != $$ ] && grep -qs nexus-shell "/proc/$old/cmdline"; then
+  kill "$old" 2>/dev/null; pkill -u "$(id -u)" -f "^quickshell -n -p $conf" 2>/dev/null
+fi
+echo $$ > "$pidfile"
+fast=0
+while :; do
+  start=$(date +%s)
+  # GLES for the shell only: screen capture and depth on Adreno 810.
+  QSG_RHI_BACKEND=opengl FD_MESA_DEBUG=gmem quickshell -n -p "$conf"
+  rc=$?
+  [ "$rc" = 0 ] && exit 0
+  if [ $(($(date +%s) - start)) -lt 10 ]; then fast=$((fast + 1)); else fast=0; fi
+  [ "$fast" -ge 5 ] && { logger -t nexus-shell "failed 5 times in a row (rc=$rc)"; exit "$rc"; }
+  export NEXUS_RESTARTED=1
+  sleep 1
+done
