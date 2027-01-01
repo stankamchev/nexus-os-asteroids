@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: MIT
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", ATTR{queue/scheduler}="kyber"

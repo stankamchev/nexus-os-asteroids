@@ -1,0 +1,6 @@
+NAME="Nexus-OS"
+PRETTY_NAME="Nexus-OS"
+ID=nexus
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;217;155;78"

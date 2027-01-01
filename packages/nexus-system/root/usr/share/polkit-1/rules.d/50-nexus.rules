@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+// Ask for the user's own password, and let the shell restart network services.
+polkit.addAdminRule(function(action, subject) {
+    if (subject.isInGroup("wheel"))
+        return ["unix-user:" + subject.user];
+});
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      subject.local && subject.active && subject.isInGroup("wheel") &&
+      /^(NetworkManager|wpa_supplicant|bluetooth)\.service$/.test(action.lookup("unit")) &&
+      (action.lookup("verb") == "start" || action.lookup("verb") == "reset-failed")) {
+    return polkit.Result.YES;
+  }
+});

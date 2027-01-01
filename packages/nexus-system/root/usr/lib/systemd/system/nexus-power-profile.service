@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Power profiles set the CPU limits
+After=power-profiles-daemon.service
+BindsTo=power-profiles-daemon.service
+ConditionPathExists=/sys/devices/system/cpu/cpufreq/policy0
+
+[Service]
+ExecStart=/usr/lib/nexus/power-profile watch
+ExecStopPost=/usr/lib/nexus/power-profile restore
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=power-profiles-daemon.service

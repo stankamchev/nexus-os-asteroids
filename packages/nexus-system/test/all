@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+bash -n root/usr/lib/nexus/power-profile; bash -n root/usr/share/nexus/bashrc; sh -n root/etc/profile.d/nexus.sh; bash -n root/usr/bin/nexus-update
+python3 -c 'compile(open("root/usr/lib/nexus/nfc-open").read(), "nfc-open", "exec")'
+if command -v visudo >/dev/null; then visudo -cqf root/etc/sudoers.d/20-nexus; fi
+grep -q '^HandlePowerKey=ignore' root/etc/systemd/logind.conf.d/50-nexus.conf
+# power profiles against a made-up CPU
+t=$(mktemp -d); p=$t/policy0; mkdir "$p"
+echo 2000000 > "$p/cpuinfo_max_freq"; echo 300000 > "$p/cpuinfo_min_freq"; echo "300000 900000 1200000 2000000" > "$p/scaling_available_frequencies"
+echo 2000000 > "$p/scaling_max_freq"; echo 300000 > "$p/scaling_min_freq"
+run() { NEXUS_CPUFREQ=$t bash root/usr/lib/nexus/power-profile apply "$1" >/dev/null; echo "$(<"$p/scaling_min_freq")-$(<"$p/scaling_max_freq")"; }
+[ "$(run power-saver)" = 300000-1200000 ]; [ "$(run performance)" = 900000-2000000 ]; [ "$(run balanced)" = 300000-2000000 ]
+if grep -rnE 'omarchy|omamobile' root; then echo "FAIL: leftover names"; exit 1; fi
+echo "nexus-system tests passed"

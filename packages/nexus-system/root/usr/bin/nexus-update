@@ -1,0 +1,85 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-update: update Arch and the phone's own packages, trying it on a copy first.
+#   nexus-update check   only show what would change
+#   nexus-update try     run the update on a copy and check the result
+#   nexus-update         try, then ask, then update
+#   nexus-update undo    put back the versions from before the last update
+#   nexus-update add F.. put package files in the phone's own repository
+set -uo pipefail
+export LC_ALL=C
+lib=/var/lib/nexus repo=$lib/repo cache=/var/cache/pacman/pkg last=$lib/last-update
+say() { printf '%s\n' "$*"; }
+die() { say "nexus-update: $*" >&2; exit 1; }
+[[ $EUID == 0 ]] || exec sudo "$0" "$@"
+
+ready() {
+  [[ ! -e /var/lib/pacman/db.lck ]] || die "another package task is running"
+  local b; b=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | sort -n | tail -1)
+  [[ ${b:-100} -ge 30 ]] || grep -qx Charging /sys/class/power_supply/*/status || die "battery is at $b%: charge to 30% first"
+  [[ $(df --output=avail -k /var | tail -1) -gt 3000000 ]] || die "less than 3 GB free"
+}
+pending() { pacman -Qu 2>/dev/null | grep -v '\[ignored\]'; }
+
+# Runs inside the copy, after the update.
+checks() {
+  local bad=0 u f m p; fail() { say "FAIL  $*"; bad=1; }; ok() { say "ok    $*"; }
+  u=$(awk -F: '$3 == 1000 { print $1 }' /etc/passwd)
+  pacman -Dk >/dev/null 2>&1 && ok "package database" || fail "package database"
+  m=; for f in /usr/bin/{Hyprland,quickshell,sddm,squeekboard,foot,brave,ModemManager,mmcli,NetworkManager,imsd,rmtfs,tqftpserv,waydroid,wireplumber,pipewire,neard,iio-sensor-proxy,sudo,sshd,bash} /usr/lib/iio-sensor-proxy /usr/lib/systemd/systemd /usr/lib/libcamera*.so.*.* /usr/lib/gstreamer-1.0/libgstlibcamera.so /usr/lib/xdg-desktop-portal-hyprland; do
+    [[ -e $f ]] && file -Lb "$f" | grep -q ELF && ldd "$f" 2>/dev/null | grep -q 'not found' && m+=" ${f##*/}"; done
+  [[ -z $m ]] && ok "programs find their libraries" || fail "missing libraries:$m"
+  mkdir -p -m 700 /run/user/1000; chown "$u" /run/user/1000
+  f=$(runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/1000 HOME="/home/$u" Hyprland --verify-config --config /usr/share/nexus/hypr/hyprland.lua 2>&1 | tail -5)
+  grep -qi 'config ok' <<<"$f" && ok "screen settings" || fail "screen settings: $f"
+  f=$(quickshell --version 2>&1); grep -q 'built against' <<<"$f" && fail "Quickshell needs a rebuild for this Qt" || ok "shell: ${f%% (*}"
+  visudo -cq && ok "sudo" || fail "sudo"
+  mkdir -p /run/sshd; sshd -t 2>/dev/null && ok "ssh" || fail "ssh"
+  [[ $(readlink /etc/systemd/system/linux-modules-cleanup.service) == /dev/null && -d /usr/lib/modules/$(uname -r)/kernel ]] && ok "hardware drivers kept" || fail "hardware drivers"
+  for p in nexus-shell nexus-system nexus-device-asteroids nexus-waydroid; do pacman -Qkkq $p >/dev/null 2>&1 || fail "$p files changed"; done
+  # rmtfs -P would write to the modem's own partitions.
+  f=$(cat /etc/systemd/system/nexus-asteroids-rmtfs.service /{usr/lib,etc}/systemd/system/nexus-asteroids-rmtfs.service.d/*.conf /usr/lib/systemd/system/nexus-asteroids-rmtfs.service 2>/dev/null | grep '^ExecStart=.')
+  [[ $(readlink /etc/systemd/system/rmtfs.service) == /dev/null && $f == *' -r '* && $f != *' -P'* ]] && ok "modem storage read-only" || fail "modem storage is not read-only"
+  return $bad
+}
+
+attempt() { # COMMAND...: run it on a copy, then the checks. Nothing here touches the real system.
+  local t=$lib/try log; mkdir -p "$t"; log=$lib/try.log
+  self=$(readlink -f "$0") t=$t unshare -m -p -f --propagation private bash -c '
+    set -u; mount -t tmpfs -o size=2500m tmpfs "$t"; mkdir "$t"/{u,w,m}
+    mount -t overlay overlay -o "lowerdir=/,upperdir=$t/u,workdir=$t/w" "$t/m" || exit 9
+    m=$t/m; mount -t proc proc "$m/proc"; mount -t tmpfs tmpfs "$m/run"; mount -t tmpfs tmpfs "$m/tmp"
+    for n in "null 1 3" "zero 1 5" "full 1 7" "random 1 8" "urandom 1 9" "tty 5 0"; do set -- "$@"; read -r a b c <<<"$n"; [ -e "$m/dev/$a" ] || mknod -m 666 "$m/dev/$a" c "$b" "$c"; done
+    [ -e "$m/dev/fd" ] || ln -s /proc/self/fd "$m/dev/fd"
+    cp "$self" "$m/run/nexus-update"
+    chroot "$m" "$@"; r=$?; echo "COMMAND EXIT $r"; [ $r = 0 ] || exit 8
+    chroot "$m" bash /run/nexus-update checks' _ "$@" > "$log" 2>&1
+  local r=$?; grep -E '^(ok   |FAIL)|^error|^COMMAND EXIT [1-9]' "$log"; return $r
+}
+
+update_args=(-Su --noconfirm --needed)
+case ${1:-} in
+  checks) checks ;;
+  attempt) shift; attempt "$@" ;;
+  check) pacman -Sy >/dev/null || die "could not reach the package servers"; pending || say "Everything is up to date." ;;
+  try)
+    ready; pacman -Sy >/dev/null || die "could not reach the package servers"
+    pending >/dev/null || { say "Everything is up to date."; exit 0; }
+    say "Downloading"; pacman -Suw --noconfirm >/dev/null || die "download failed"
+    say "Trying it on a copy"; attempt pacman "${update_args[@]}" ;;
+  "")
+    "$0" try || die "the update did not pass, so nothing was changed. Details: $lib/try.log"
+    pending || exit 0
+    read -rp "Passed. Install it now? [y/N] " a; [[ $a == [yY]* ]] || exit 0
+    pacman -Q > "$last"; pacman "${update_args[@]}" && say "Done. Restart the phone when it suits you." ;;
+  undo)
+    [[ -s $last ]] || die "there is no update to undo"
+    mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do ls "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -1 | grep . || say "missing: $n $v" >&2; done)
+    (( ${#old[@]} )) || die "nothing to put back"
+    attempt pacman -U --noconfirm "${old[@]}" || die "going back did not pass, so nothing was changed"
+    pacman -U "${old[@]}" ;;
+  add)
+    shift; mkdir -p "$repo"; for f; do [[ -f $f ]] || die "no such file: $f"; cp -n "$f" "$repo/"; repo-add -q "$repo/nexus.db.tar.gz" "$repo/${f##*/}" || die "could not add $f"; done
+    chmod -R a+rX "$repo" ;;
+  *) sed -n '3,9s/^# \{0,1\}//p' "$0" ;;
+esac

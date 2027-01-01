@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Open web links from NFC tags in the browser
+Wants=neard.service
+After=neard.service
+
+[Service]
+ExecStart=/usr/lib/nexus/nfc-open
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
