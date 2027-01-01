@@ -2,8 +2,8 @@
 
 The Nexus-OS kernel for the Nothing Phone (3a). It is built on a PC; nothing here writes to a phone.
 
-    ./build            # kernel, modules, boot image -> ~/omamobile-kernel/nexus-result
-    RESULT=~/omamobile-kernel/nexus-result makepkg -A   # package
+    KERNEL_BASE=~/kernel ./build                  # kernel, modules, boot image -> ~/kernel/nexus-result
+    RESULT=~/kernel/nexus-result makepkg -A       # package
 
 | File | What it is |
 |---|---|
@@ -14,7 +14,7 @@ The Nexus-OS kernel for the Nothing Phone (3a). It is built on a PC; nothing her
 | `0005-iris-output-settings-after-size-change.patch` | Video chip: a decoder that is kept open can change the picture size. Without it a browser stalls when a video switches quality |
 | `0006-iris-pictures-in-decoding-order.patch` | Video chip: the standard setting "display delay 0", which hands out pictures in decoding order (number from the chip maker's driver in Nothing's published source). The H.264 half of `nexus-video` needs it |
 | `config`, `config.stage1` | Kernel settings; settings of the small first stage. `CONFIG_DMABUF_DEBUG` must stay off in `config`: with it on, the graphics driver maps nothing of memory lent by another chip and video shows green |
-| `boot/` | First-stage start script, device tree overlays for modem and sound (MIT, from omamobile-port, see `boot/LICENSE`) |
+| `boot/` | First-stage start script, device tree overlays for modem and sound (MIT, see `boot/LICENSE`) |
 
 ## Trying it
 
@@ -31,6 +31,6 @@ The Nexus-OS kernel for the Nothing Phone (3a). It is built on a PC; nothing her
 - `bcm_mc0.sleep_floor = true` and the 1050 MHz GPU limit must stay.
 - The old kernel's modules stay installed until the new kernel has proved itself, so the old image still works.
 
-## Still from omamobile
+## Still to do
 
-The initramfs, busybox and kexec come from `omamobile-port/out/asteroids`. They are to be replaced by our own.
+The initramfs, busybox and kexec come from an earlier build (`OLD_OUT` in `build`). They are to be replaced by our own.

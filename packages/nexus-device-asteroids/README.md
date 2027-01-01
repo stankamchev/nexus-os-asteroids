@@ -58,8 +58,7 @@ Device support package for the **Nothing Phone (3a)** (`asteroids`, Model
   bridge (`sm7635-gnss-nmea`), `nexus-gnss` CLI, polkit rule, and GeoClue
   config.
 
-## Origin
+## Licence
 
-Based on omamobile's device package for this phone (MIT, see `LICENSE`).
-`omaphone`, `omamessages`, `omatel-agent` and `omacam` are still separate
-omamobile programs, used until Nexus-OS has its own.
+MIT, see `LICENSE`. The phone, messages, calls and camera programs are still
+separate packages, used until Nexus-OS has its own.

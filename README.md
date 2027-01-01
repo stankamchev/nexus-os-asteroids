@@ -78,7 +78,7 @@ Most packages have their own checks, which also run without a phone (some need `
 packages/nexus-shell/test/all
 ```
 
-The kernel is built on a PC; see [its README](packages/linux-nexus-asteroids/README.md). It still takes its start-up part (initramfs, busybox, kexec) from an omamobile build, so this repository alone does not give you a bootable image.
+The kernel is built on a PC; see [its README](packages/linux-nexus-asteroids/README.md). It still takes its start-up part (initramfs, busybox, kexec) from an earlier build, so this repository alone does not give you a bootable image.
 
 **Not included:** firmware. It belongs to Qualcomm and Nothing and has to come from your own phone.
 
@@ -89,14 +89,8 @@ The kernel is built on a PC; see [its README](packages/linux-nexus-asteroids/REA
 - The graphics chip stays at 1050 MHz or less. Above that it becomes unstable.
 - Unlocking the boot loader erases the phone. You do all of this at your own risk.
 
-## Thanks and licences
+## Licence
 
-This project started from other people's work, and parts of it are still here:
+MIT, see [LICENSE](LICENSE). The kernel patches are GPL-2.0 and the Share Tech Mono font is OFL 1.1. Where a folder has its own licence file, that one applies.
 
-- [omamobile](https://github.com/omamobile/omamobile) by Derek Ross and contributors (MIT), and its [kernel](https://github.com/omamobile/linux-omamobile) (GPL-2.0)
-- [Omarchy](https://github.com/omacom/omarchy) by David Heinemeier Hansson (MIT)
-- The Linux, Arch Linux ARM, Hyprland, Quickshell, Mesa, libcamera and Waydroid projects
-
-Nexus-OS is independent and not connected with any of them, nor with Nothing Technology. Product names belong to their owners. The phone in the animation is our own drawing, not a product photo.
-
-The code is under the [MIT licence](LICENSE), apart from the kernel patches (GPL-2.0), the Share Tech Mono font (OFL 1.1) and what a folder's own licence file says.
+Nexus-OS is not connected with Nothing Technology. The phone in the animation is our own drawing.

@@ -26,5 +26,4 @@ package() {
   # rmtfs's own service writes to the modem partitions; ours only reads them.
   ln -s /dev/null "$pkgdir/etc/systemd/system/rmtfs.service"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 LICENSE.omarchy "$pkgdir/usr/share/licenses/$pkgname/LICENSE.omarchy"
 }
