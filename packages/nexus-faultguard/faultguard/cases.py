@@ -7,9 +7,10 @@ import re
 import shutil
 import time
 
+from nexuscheck import repair
 from perfguard.report import acting_as
 
-from . import prompt, repair
+from . import prompt
 
 KEEP = 200
 DAY = 86400

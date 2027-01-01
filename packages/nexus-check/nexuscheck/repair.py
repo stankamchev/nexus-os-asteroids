@@ -2,8 +2,8 @@
 """Backup and undo of a repair.
 
 Before a repair the settings are copied; afterwards only what really changed is kept,
-with its state before and after. Undo puts back a file only if nobody changed it since.
-The owner's part runs as the owner. The administrator's part is this file run as root,
+with its state before and after. What breaks a fixed rule is put back at once. Undo puts back a file only if nobody changed it since.
+The owner's part runs as the owner. trial.py runs the administrator's part as root,
 through the window in which the owner allows the command with their password."""
 import contextlib
 import difflib
@@ -14,8 +14,9 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import time
+
+from . import files as rules_for, phone
 
 OWN = [".config/" + x for x in ("hypr", "nexus", "quickshell", "uwsm", "systemd", "environment.d", "foot", "pipewire", "wireplumber", "autostart", "xdg-desktop-portal",
                                 "fontconfig", "gtk-3.0", "gtk-4.0", "mimeapps.list", "hyprland-mimeapps.list", "xdg-terminals.list", "chromium-flags.conf", "brave-flags.conf", "perfguard")] \
@@ -24,6 +25,7 @@ SYSTEM = ["/etc", "/usr/local"]
 SKIP = re.compile(r"^/etc/(resolv\.conf|adjtime|mtab|ld\.so\.cache|\.updated|pacman\.d/gnupg(/.*)?)$|^/etc/.*\.pwd\.lock$")
 ROOT = "/var/lib/faultguard/undo"
 BIG = 4 << 20
+BAD = 65  # the check refused the change
 
 
 def look(path):
@@ -145,6 +147,15 @@ def finish(folder, pk=None):
     return m
 
 
+def changed(folder):
+    """[(path, copy from before or None)] of a repair that is still open."""
+    m = read(folder)
+    if not m or m["state"] != "open":
+        return []
+    here = {p: look(p) for p in files(m["roots"])}
+    return [(p, folder + "/before" + p if "sum" in (m["was"].get(p) or {}) else None) for p in sorted({*m["was"], *here}) if m["was"].get(p) != here.get(p)]
+
+
 def restore(folder, f, when="/before"):
     """Put one file back. Returns '' or why not."""
     p, was = f["path"], f["was"]
@@ -186,6 +197,38 @@ def fits(f):
     return not same(here, f["now"]) and same(here, f["was"])
 
 
+def check(folder):
+    """The owner's part, still open: what is wrong with it. Without an earlier look only the lasting rules count."""
+    m = read(folder) or {}
+    gone = []
+    if m.get("state") == "open" and "why" in m:  # said once, then the agent may go on
+        gone = [("FAIL", "the screen", m.pop("why"))]
+        write(folder + "/repair.json", m)
+    now = phone.look()
+    try:
+        with open(folder + "/phone.json") as f:
+            was = json.load(f)
+        found = phone.compare(was, now)
+    except (OSError, ValueError, KeyError):
+        found = phone.compare(None, {**now, "before": {}, "failed": []})
+    return gone + rules_for.judge(changed(folder)) + found
+
+
+def remember(folder):
+    """How the phone is before the repair, looked up in the background, and somebody who watches the screen meanwhile."""
+    exe, quiet = shutil.which("nexus-check"), {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if not exe:
+        return
+    with contextlib.suppress(OSError):
+        subprocess.Popen([exe, "phone", "--save", folder + "/phone.json"], start_new_session=True, **quiet)
+    unit = "nexus-check-" + "-".join(os.path.normpath(folder).split("/")[-3::2])
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        if subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit, exe, "guard", folder], timeout=5, **quiet).returncode == 0:
+            return
+    with contextlib.suppress(OSError):  # a second one ends by itself
+        subprocess.Popen([exe, "guard", folder], start_new_session=True, **quiet)
+
+
 def again(folder):
     """Repeat the changes of an earlier repair. Returns the paths that were changed."""
     out = []
@@ -221,16 +264,39 @@ def undo(folder):
     return out
 
 
-def own(home, case):
-    return f"{home}/.local/state/faultguard/repairs/case-{case:03d}"
+def own(home, case, guard="faultguard"):
+    return f"{home}/.local/state/{guard}/repairs/case-{case:03d}"
+
+
+def tag(case):
+    """Both guards count from 1: 12 is a case of FAULT_GUARD, p12 one of PERF_GUARD."""
+    m = re.fullmatch(r"(p?)(\d+)", str(case))
+    if not m:
+        raise ValueError("no such case")
+    return f"{'perf' if m[1] else 'case'}-{int(m[2]):03d}"
 
 
 def steps(case, root=None):
     """Folders of the administrator's part, oldest first: one for each allowed command."""
     root = root or ROOT
     with contextlib.suppress(OSError):
-        return [f"{root}/{n}" for n in sorted(os.listdir(root)) if n.startswith(f"case-{case:03d}-")]
+        return [f"{root}/{n}" for n in sorted(os.listdir(root)) if n.startswith(tag(case) + "-")]
     return []
+
+
+def summary(own, admin, home, running=False):
+    """Both parts as one, for the owner to read: what was changed, and whether it can be undone. None if nothing was."""
+    parts = [m for m in [own, *admin] if m]
+    files = [(f, m) for m in parts for f in m.get("files", [])]
+    changed = [x for m in parts for x in (m["packages"] or []) if isinstance(x, list)]
+    if not (running or files or changed):
+        return None
+    states = {m["state"] for m in parts if m.get("files") or m["state"] == "open" or any(isinstance(x, list) for x in m["packages"] or [])}
+    return {"state": "running" if running or "open" in states else "done" if "done" in states else "undone", "packages": changed,
+            "files": [{"path": f["path"].replace(home + "/", "~/"), "what": "new" if not f["was"] else "removed" if not f["now"] else "changed", "diff": f["diff"],
+                       "admin": m is not own, "undone": m["state"] == "undone"} for f, m in files][:60],
+            "admin": any(m["state"] == "done" for m in admin),
+            "failed": [x for m in parts for x in m.get("failed", [])]}
 
 
 def trusted(path):
@@ -279,43 +345,3 @@ def put_back_packages(changed, call=subprocess.call, here=packages):
     if drop and call(["pacman", "-R", "--noconfirm", *drop]):
         bad.append(["packages", "pacman refused to remove " + ", ".join(drop)])
     return bad
-
-
-def as_root(argv):
-    """repair.py run CASE COMMAND [PATH...] | repair.py undo CASE"""
-    what, case = argv[0], int(argv[1])
-    os.umask(0o077)
-    os.makedirs(ROOT, mode=0o700, exist_ok=True)
-    if what == "run":
-        for p in argv[3:]:
-            if not trusted(p):
-                print(f"{p} can't be backed up safely as administrator. Nothing was run.")
-                return 126
-        folder = f"{ROOT}/case-{case:03d}-{time.time_ns()}"
-        keep(folder, SYSTEM + [os.path.normpath(p) for p in argv[3:]], packages())
-        sys.stdout.flush()
-        code = 1
-        try:
-            code = subprocess.call(["bash", "-c", argv[2]], umask=0o022, cwd="/")
-        finally:
-            m = finish(folder, packages())
-            if not m["files"] and not m["packages"]:
-                shutil.rmtree(folder)
-        return code
-    failed = 0
-    for folder in reversed(steps(case)):
-        m = read(folder)
-        if m and m["state"] == "done":
-            bad = put_back_packages(m["packages"])
-            for path, why in undo(folder):
-                print(path + ": " + (why or "put back"))
-                failed += bool(why)
-            for name, why in bad:
-                print(f"{name}: {why}")
-            failed += len(bad)
-    subprocess.call(["systemctl", "daemon-reload"])
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(as_root(sys.argv[1:]))

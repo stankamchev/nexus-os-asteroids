@@ -2,6 +2,7 @@
 """The real daemon with a made-up bad day: for the screens, and for looking at them.
 usage: demo.py SOCKET [calm]"""
 import asyncio
+import json
 import os
 import pathlib
 import sys
@@ -9,7 +10,8 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent), os.environ.get("PERFGUARD_SRC") or str(HERE.parent.parent / "nexus-perfguard"), "/usr/lib/nexus-perfguard"]
+sys.path[:0] = [str(HERE), str(HERE.parent), os.environ.get("PERFGUARD_SRC") or str(HERE.parent.parent / "nexus-perfguard"), "/usr/lib/nexus-perfguard",
+                os.environ.get("NEXUSCHECK_SRC") or str(HERE.parent.parent / "nexus-check"), "/usr/lib/nexus-check"]
 import records as r  # noqa: E402
 from faultguard.cases import Cases  # noqa: E402
 from faultguard.daemon import Daemon  # noqa: E402
@@ -18,6 +20,7 @@ from perfguard.fs import Fs  # noqa: E402
 
 class Desk:
     uid = os.getuid()
+    undo = {}
 
     def shown_as(self, case):
         return 0
@@ -79,6 +82,10 @@ async def main(path, calm):
             await d.entry(r.kernel("remoteproc remoteproc1: crash detected in 3700000.remoteproc: type fatal error", t=now - 400))
             for i in range(3):
                 await d.entry(r.kernel("qnoc-milos 1500000.interconnect: invalid resource", t=now))
+            f = d.home + "/.local/state/perfguard/repairs/case-012"
+            os.makedirs(f)
+            with open(f + "/repair.json", "w") as x:
+                json.dump({"t": now - 130, "end": now - 110, "state": "done", "files": [{"path": "/x"}], "packages": []}, x)
             for i in range(3):
                 await d.entry(r.core("/usr/bin/wireplumber", t=now - 90 + i, user="wireplumber.service", trace=[("raise", "libc.so.6"), ("wp_node_activate", "libwireplumber-0.5.so.0"),
                               ("g_closure_invoke", "libgobject-2.0.so.0"), ("g_signal_emit", "libgobject-2.0.so.0"), ("pw_loop_iterate", "libpipewire-0.3.so.0"), ("main", "wireplumber")]))

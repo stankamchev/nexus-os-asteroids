@@ -19,6 +19,10 @@ ready() {
   [[ ${b:-100} -ge 30 ]] || grep -qx Charging /sys/class/power_supply/*/status || die "battery is at $b%: charge to 30% first"
   [[ $(df --output=avail -k /var | tail -1) -gt 3000000 ]] || die "less than 3 GB free"
 }
+alone() { # One change at a time: repairs of the two guards take the same lock. It is let go when this script ends;
+  # 9>&- keeps it from programs that pacman leaves running.
+  exec 9<>/run/nexus-check.lock && flock -n 9 || { say "Another change is being made right now. Try again in a minute." >&2; exit 75; }
+}
 pending() { pacman -Qu 2>/dev/null | grep -v '\[ignored\]'; }
 
 # Runs inside the copy, after the update.
@@ -71,15 +75,19 @@ case ${1:-} in
     "$0" try || die "the update did not pass, so nothing was changed. Details: $lib/try.log"
     pending || exit 0
     read -rp "Passed. Install it now? [y/N] " a; [[ $a == [yY]* ]] || exit 0
-    pacman -Q > "$last"; pacman "${update_args[@]}" && say "Done. Restart the phone when it suits you." ;;
+    alone
+    pacman -Q > "$last"; pacman "${update_args[@]}" 9>&- && say "Done. Restart the phone when it suits you." ;;
   undo)
     [[ -s $last ]] || die "there is no update to undo"
+    alone
     mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do ls "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -1 | grep . || say "missing: $n $v" >&2; done)
     (( ${#old[@]} )) || die "nothing to put back"
-    attempt pacman -U --noconfirm "${old[@]}" || die "going back did not pass, so nothing was changed"
-    pacman -U "${old[@]}" ;;
-  add)
-    shift; mkdir -p "$repo"; for f; do [[ -f $f ]] || die "no such file: $f"; cp -n "$f" "$repo/"; repo-add -q "$repo/nexus.db.tar.gz" "$repo/${f##*/}" || die "could not add $f"; done
+    attempt pacman -U --noconfirm "${old[@]}" 9>&- || die "going back did not pass, so nothing was changed"
+    pacman -U "${old[@]}" 9>&- ;;
+  add) # Without the lock: it only fills the repository, and a repair that holds the lock may call it.
+    shift; mkdir -p "$repo"; for f; do [[ -f $f ]] || die "no such file: $f"; done
+    if command -v nexus-check >/dev/null; then nexus-check package "$@" || die "a package did not pass the checks, so nothing was added"; else say "not checked: nexus-check is not installed"; fi
+    for f; do cp -n "$f" "$repo/"; repo-add -q "$repo/nexus.db.tar.gz" "$repo/${f##*/}" || die "could not add $f"; done
     chmod -R a+rX "$repo" ;;
   *) sed -n '3,9s/^# \{0,1\}//p' "$0" ;;
 esac

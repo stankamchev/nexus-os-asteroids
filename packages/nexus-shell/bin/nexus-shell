@@ -16,8 +16,9 @@ echo $$ > "$pidfile"
 fast=0
 while :; do
   start=$(date +%s)
-  # GLES for the shell only: screen capture and depth on Adreno 810.
-  QSG_RHI_BACKEND=opengl FD_MESA_DEBUG=gmem quickshell -n -p "$conf"
+  # quickshell uses jemalloc. By itself that keeps what was freed while the phone is idle: 273 MB instead of 138.
+  # The graphics settings are in shell.qml, so that apps started from the shell do not get them.
+  MALLOC_CONF=background_thread:true,narenas:2,dirty_decay_ms:500,muzzy_decay_ms:0 quickshell -n -p "$conf"
   rc=$?
   [ "$rc" = 0 ] && exit 0
   if [ $(($(date +%s) - start)) -lt 10 ]; then fast=$((fast + 1)); else fast=0; fi

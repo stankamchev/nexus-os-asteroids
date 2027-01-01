@@ -22,6 +22,7 @@ and it starts again when the screen comes on. A poll loop is the radio
 searching for cards, which costs the Pixel 9a about 60 mA.
 """
 import glob
+import os
 import subprocess
 import sys
 import time
@@ -34,8 +35,10 @@ from gi.repository import Gio, GLib  # noqa: E402
 NEARD = "org.neard"
 RECORD = "org.neard.Record"
 ADAPTER = "org.neard.Adapter"
+PROPERTIES = "org.freedesktop.DBus.Properties"
 REPEAT_SECONDS = 3.0
 SCREEN_OFF_SECONDS = 4
+RECHECK_SECONDS = 30  # dark: ask neard this often whether it polls, should its signal have been missed
 
 last = {"uri": None, "time": 0.0}
 
@@ -158,31 +161,45 @@ def set_powered(bus, powered):
 
 
 rfkill = {"blocked": None}
-screen = {"lit": True, "dark_for": 0, "start": False}
+screen = {"lit": True, "dark_for": 0, "start": False, "stop": True}
+held = {}
+
+
+def peek(path):
+    """A small kernel file, or None. It stays open, because it is read every 2 s."""
+    try:
+        if path not in held:
+            held[path] = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        return os.pread(held[path], 64, 0).decode().strip()
+    except OSError:
+        if path in held:
+            os.close(held.pop(path))
+        return None
 
 
 def screen_lit(drm="/sys/class/drm"):
     """True unless every connected display connector reports DPMS off."""
     states = []
-    for path in glob.glob(f"{drm}/card*-*"):
-        try:
-            with open(f"{path}/status") as f:
-                if f.read().strip() != "connected":
-                    continue
-            with open(f"{path}/dpms") as f:
-                states.append(f.read().strip())
-        except OSError:
-            continue
+    try:
+        names = os.listdir(drm)
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("card") and "-" in name and peek(f"{drm}/{name}/status") == "connected":
+            states.append(peek(f"{drm}/{name}/dpms"))
+    states = [state for state in states if state is not None]
     return not states or any(state == "On" for state in states)
 
 
 def stop_polling(bus):
+    """True when neard has answered and no poll loop is left."""
     try:
         objects = bus.call_sync(NEARD, "/", "org.freedesktop.DBus.ObjectManager",
                                 "GetManagedObjects", None, None,
                                 Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
     except GLib.Error:
-        return
+        return False
+    done = True
     for path, interfaces in objects.items():
         adapter = interfaces.get(ADAPTER)
         if adapter is None or not adapter.get("Polling"):
@@ -193,16 +210,26 @@ def stop_polling(bus):
             log(f"screen off: polling stopped on {path}")
         except GLib.Error as error:
             log(f"could not stop polling on {path}: {error.message}")
+            done = False
+    return done
+
+
+def on_adapter_changed(_conn, _sender, _path, _iface, _signal, params, _data):
+    """neard, a restart of it or the sleep hook started a poll loop: if the
+    screen is dark, the next look stops it."""
+    if params.unpack()[1].get("Polling"):
+        screen["stop"] = True
 
 
 def follow_screen(bus):
     """Every 2 s: once the screen has been off for a while, stop any poll loop
-    (each time, so one that neard, a restart or the sleep hook started while
-    the screen was dark stops too); start it again when the screen lights
-    (unless NFC is switched off)."""
+    (also one that neard, a restart or the sleep hook started while the screen
+    was dark: neard tells, see on_adapter_changed); start it again when the
+    screen lights (unless NFC is switched off)."""
     lit = screen_lit()
     if lit:
         screen["dark_for"] = 0
+        screen["stop"] = True
         if not screen["lit"]:
             screen["lit"] = True
             screen["start"] = not rfkill["blocked"]
@@ -214,8 +241,8 @@ def follow_screen(bus):
     screen["dark_for"] += 2
     if screen["dark_for"] >= SCREEN_OFF_SECONDS:
         screen["lit"] = False
-        if not rfkill["blocked"]:
-            stop_polling(bus)
+        if not rfkill["blocked"] and (screen["stop"] or screen["dark_for"] % RECHECK_SECONDS == 0):
+            screen["stop"] = not stop_polling(bus)
     return True
 
 
@@ -233,7 +260,34 @@ def follow_rfkill(bus):
     return True
 
 
+def watch_rfkill(bus):
+    """The kernel says on /dev/rfkill when a switch moves. Without that, look every 2 s."""
+    def changed(fd, condition):
+        try:
+            while os.read(fd, 64):  # one event at a time
+                pass
+        except BlockingIOError:
+            pass
+        except OSError:
+            condition |= GLib.IO_ERR
+        follow_rfkill(bus)
+        if condition & (GLib.IO_ERR | GLib.IO_HUP | GLib.IO_NVAL):
+            os.close(fd)
+            GLib.timeout_add_seconds(2, follow_rfkill, bus)
+            return False
+        return True
+
+    try:
+        fd = os.open("/dev/rfkill", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        log(f"no switch events: {error.strerror}")
+        GLib.timeout_add_seconds(2, follow_rfkill, bus)
+        return
+    GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP, changed)
+
+
 def restart_neard(bus):
+    screen["stop"] = True
     subprocess.run(["systemctl", "restart", "neard"], check=False)
     GLib.timeout_add_seconds(2, start_polling, bus)
 
@@ -242,12 +296,14 @@ def main():
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     bus.signal_subscribe(NEARD, "org.freedesktop.DBus.ObjectManager", "InterfacesAdded",
                          None, None, Gio.DBusSignalFlags.NONE, on_interfaces_added, None)
+    bus.signal_subscribe(NEARD, PROPERTIES, "PropertiesChanged", None, ADAPTER,
+                         Gio.DBusSignalFlags.NONE, on_adapter_changed, None)
     rfkill["blocked"] = nfc_blocked()
     if not rfkill["blocked"]:
         # neard's view may be stale (a block before this service ran, or an
         # earlier run of it): start from a fresh neard.
         restart_neard(bus)
-    GLib.timeout_add_seconds(2, follow_rfkill, bus)
+    watch_rfkill(bus)
     GLib.timeout_add_seconds(2, follow_screen, bus)
     GLib.MainLoop().run()
 

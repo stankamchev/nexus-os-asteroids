@@ -43,7 +43,7 @@ Item {
     if (mend.running) return
     if (canRepeat && !fresh) { before = null; offering = true; Link.ask("get_case", { case: known.case }, x => root.before = x); return }
     offering = false
-    trouble = ""; offline = false; asked = c.case
+    trouble = ""; offline = false; note = ""; asked = c.case
     mend.command = ["faultguard", "fix", String(c.case), "--json", "--new"]; mend.running = true
   }
   readonly property var known: c && c.known ? c.known : null
@@ -51,7 +51,7 @@ Item {
   function repeat() { root.offering = false; root.note = "Repairing. Then I watch for a minute if it holds."; Quickshell.execDetached(["faultguard", "repeat", String(c.case)]) }
   Process { // the agent opens in its own window
     id: mend
-    stdout: SplitParser { onRead: line => { try { const m = JSON.parse(line); if (m.event === "offline") { root.offline = true; root.trouble = m.text; root.drawer = true } } catch (e) { } } }
+    stdout: SplitParser { onRead: line => { try { const m = JSON.parse(line); if (m.event === "offline") { root.offline = true; root.trouble = m.text; root.drawer = true } else if (m.event === "busy") { root.note = m.text; root.drawer = false } } catch (e) { } } }
     stderr: SplitParser { onRead: line => root.note = line }
   }
   function transmit() {
@@ -113,11 +113,11 @@ Item {
     }
     Panel {
       width: parent.width; height: 150; title: root.c ? root.c.title.toUpperCase() : ""
-      Txt { x: 12; y: 33; width: parent.width - 24; wrapMode: Text.Wrap; maximumLineCount: 3; text: root.c ? root.note || root.c.why : "" }
+      Txt { x: 12; y: 33; width: parent.width - 24; wrapMode: Text.Wrap; maximumLineCount: 3; text: root.c ? root.note || root.c.why.replace("Undo that repair? ", "") : "" }
       Chain { x: 12; y: 72; width: parent.width - 24; height: 66; c: root.c }
     }
     Panel {
-      width: parent.width; height: page.height - y - 106; title: "TRACE & EVIDENCE"
+      width: parent.width; height: page.height - y - (takeback.visible ? 159 : 106); title: "TRACE & EVIDENCE"
       Head { anchors { right: parent.right; rightMargin: 12 } y: 6; text: "[ OPEN REPORT ]"; color: Theme.amber
         MouseArea { anchors { fill: parent; margins: -10 } onClicked: Quickshell.execDetached(["xdg-open", Quickshell.env("HOME") + "/Documents/FaultGuard/reports/" + root.c.report]) } }
       Rectangle {
@@ -151,6 +151,23 @@ Item {
             }
           }
         }
+      }
+    }
+    Key { // it may come from a repair
+      id: takeback
+      objectName: "takeback"
+      property int asked: 0 // the case whose repair was just taken back
+      readonly property var a: root.c && !root.done && root.c.after ? root.c.after : null
+      property bool sure: false
+      visible: a !== null; on: a !== null && !a.undone && asked !== a.case; width: parent.width; height: 46
+      label: a === null ? "" : a.undone ? "THAT REPAIR WAS UNDONE" : asked === a.case ? "PUTTING IT BACK..." : sure ? "[ SURE? PUT IT BACK ]" : "[ UNDO THE REPAIR OF " + (a.who === "PERF_GUARD" ? "PERF" : "FAULT") + " CASE #" + root.pad(a.case) + " ]"
+      onTapped: if (sure) { sure = false; asked = a.case; Quickshell.execDetached([a.who === "PERF_GUARD" ? "perfguard" : "faultguard", "undo", String(a.case)]); wait.left = 90; wait.restart() } else { sure = true; letgo.restart() }
+      Timer { id: letgo; interval: 4000; onTriggered: takeback.sure = false }
+      Timer { // look until it is done; after three minutes it was refused
+        id: wait
+        property int left: 0
+        interval: 2000; repeat: true
+        onTriggered: { if (--left <= 0 || takeback.a === null || takeback.a.undone) { stop(); takeback.asked = 0 } else root.show(root.c.case) }
       }
     }
     Row {

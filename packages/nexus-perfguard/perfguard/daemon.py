@@ -12,7 +12,9 @@ import struct
 import sys
 import time
 
-from . import __version__, SOCKET, detect, prompt, redact, report, session, smooth, suspend
+from nexuscheck import after, repair, slot
+
+from . import __version__, SOCKET, detect, prompt, redact, report, session, smooth, suspend, watch
 from .baseline import STANDBY, Baseline, Profile, axes_of
 from .battery import Battery
 from .charger import Charger
@@ -28,10 +30,11 @@ from .usage import Usage
 
 STATE = "/var/lib/perfguard"
 IDLE, ACTIVE, BURST = 5.0, 2.0, 1.0
+QUIET = 15.0  # seconds between two looks at every process while nothing is going on
 CALM = 1800  # a problem gone for this long is over
 ALONE = "It went away by itself."
 METHODS = ("get_snapshot", "get_processes", "get_battery_history", "get_usage", "calibrate_baseline", "generate_report", "throttle_target",
-           "unthrottle_target", "dispatch_ai_prompt", "get_brief_line", "get_report", "list_reports", "close_case", "set_fine", "subscribe", "unsubscribe")
+           "unthrottle_target", "dispatch_ai_prompt", "get_brief_line", "get_report", "list_reports", "close_case", "set_fine", "subscribe", "get_repair", "unsubscribe")
 
 
 class Daemon:
@@ -47,6 +50,7 @@ class Daemon:
         self.charger, self.hint = Charger(self.fs, state + "/charges.json"), None
         self.smooth, self.rough = smooth.Smooth(), []  # what was found while scrolling, for the next tick
         self.touch = None
+        self.watch = watch.Watch()
         self.unused = Unused()
         try:
             self.unused.fine = set(json.load(open(state + "/fine.json")))
@@ -56,7 +60,7 @@ class Daemon:
         self.windows, self.front = None, None  # process numbers
         self.session = None
         self.subscribers = set()
-        self.now = {}
+        self.now, self.stale = {}, False  # stale: the last tick did not look at the processes
         self.standby = None
         self.screen_info = {"hz": None, "app": None}
         self.last = {"battery": -99.0, "screen": -99.0, "gpu": -99.0, "session": -99.0, "groups": -99.0, "settle": -99.0, "usage": -99.0}
@@ -88,7 +92,15 @@ class Daemon:
             self.usage.note(self.battery.sample(t, mode))
             self.hint = self.charger.sample(time.clock_gettime(time.CLOCK_BOOTTIME), self.battery.last, *self.battery.raw) or self.hint
             self.battery.last["charger"] = self.charger.now
-        self.procs.sweep(t, detail=0.0 if look else 1.0)
+        bat = self.battery.last
+        live = axes_of(psi, soc, bat, profile)
+        score = self.baseline.score(profile, live)
+        closer = look or self.detector.pending(t) or self.detector.near(t) or self.procs.restless or bool(self.rough) or self.watch.on or profile != self.now.get("profile")
+        # Reading every process costs more than all the rest. In a quiet moment that can wait, but anything that moves quickly ends the quiet at once.
+        self.stale = not (closer or profile not in ("idle", "standby") or any(score["axes"][a]["penalty"] > 0.1 for a in ("cpu", "mem", "io", "gpu"))
+                          or self.procs.at is None or t - self.procs.at >= QUIET - 0.5 or t - min(self.last["usage"], self.last["groups"]) >= 30)
+        if not self.stale:
+            self.procs.sweep(t, detail=0.0 if look else 1.0)
         if (look or self.detector.pending(t)) and t - self.last["gpu"] >= 1.9:
             self.last["gpu"] = t
             self.procs.sample_gpu(t)
@@ -99,12 +111,8 @@ class Daemon:
                 floor = self.baseline.targets["idle"]["ma"][0] if soc["screen"] else STANDBY["ma"]
                 self.usage.step(t, time.clock_gettime(time.CLOCK_BOOTTIME), self.procs.table, self.owner, soc["screen"], floor)
             self.usage.save(t)
-        bat = self.battery.last
-        live = axes_of(psi, soc, bat, profile)
-        score = self.baseline.score(profile, live)
         # Sorting out who did what is half the work, so it waits until it can matter.
-        if look or self.detector.pending(t) or any(r.active for r in self.detector.rules) or self.procs.restless \
-                or score["score"] < 90 or self.rough or t - self.last["groups"] >= 30:
+        if not self.stale and (closer or self.procs.restless or score["score"] < 90 or t - self.last["groups"] >= 30):
             self.last["groups"] = t
             self.procs.tight = min(1.0, max(0.0, (0.35 - 1 + soc["ram"]["used"] / (soc["ram"]["total"] or 1)) / 0.25))
             groups = self.grouped(bat)
@@ -117,7 +125,32 @@ class Daemon:
         self.throttle.expire(t)
         if self.calibrating is not None:
             self.calibrating.append(live)
-        return self.detector.step(t, self.now) + self.stutters(t)
+        self.watch.note(t, self.now)
+        found = self.detector.step(t, self.now) + self.stutters(t)
+        # A limit that is broken anyway says it already.
+        return found or [detect.after_incident(x) for x in self.watch.step(t, self.now, {self.group_of(x) for x in [self.front, *(self.windows or ())]})
+                         if not any(r.active for r in self.detector.rules)]
+
+    # repairs -----------------------------------------------------------------
+    def mine(self):
+        """For looking into the owner's folders with their rights."""
+        return report.acting_as(self.session.uid, self.session.gid)
+
+    def repaired(self, since):
+        """The repair after which this began, or None."""
+        r = after.before(since, self.session.home, acting=self.mine) if self.session else None
+        return r and {**r, "text": after.words(r)}
+
+    def look_for_repair(self, t):
+        if self.session:
+            with self.mine():
+                self.watch.turn(t, slot.at_work(self.session.run + "/nexus-repair.json"))
+
+    def undoable(self, r):
+        """A case as it is shown: is the repair it may come from still in place?"""
+        if r.get("after") and self.session:
+            r["after"]["undone"] = after.undone(r["after"], self.session.home, acting=self.mine)
+        return r
 
     # scrolling ---------------------------------------------------------------
     async def watch_touch(self):
@@ -287,6 +320,10 @@ class Daemon:
         return report.Store(home.home + "/.local/state/perfguard/reports", home.uid, home.gid)
 
     async def file(self, inc, standby=None, tell=True):
+        inc.setdefault("after", self.repaired(time.time() - inc["sustained_s"]) if tell else None)
+        if inc["rule"] == "after" and not inc["after"]:
+            self.watch.over(inc["watch"])
+            return None  # nothing was changed, or it is undone already
         async with self.writing:
             g = inc["culprit"] or {}
             # The suspect's busiest process first, then whatever else weighs most.
@@ -306,7 +343,11 @@ class Daemon:
             try:
                 name = g.get("name", "unknown")
                 extra = f", about {g['ma']} mA" if g.get("ma") else ""
-                await self.session.notify(r["case"], inc["title"], inc.get("note") or f"{name}{extra} \u00b7 {inc['value']:g} {inc['unit']}, limit {inc['limit']:g}",
+                text = inc.get("note") or f"{name}{extra} \u00b7 {inc['value']:g} {inc['unit']}, limit {inc['limit']:g}"
+                if inc["after"]:
+                    self.session.undo[r["case"]] = after.undo(inc["after"])
+                    text = text.rstrip(".") + ". " + inc["after"]["text"]
+                await self.session.notify(r["case"], inc["title"], text,
                                           inc["kind"] != "PERF_SLOWDOWN" or r["score"]["score"] < 50)
             except (OSError, RuntimeError, asyncio.TimeoutError) as e:
                 print("notification failed:", e, file=sys.stderr, flush=True)
@@ -371,6 +412,15 @@ class Daemon:
             f.write("\n".join(old + [line]) + "\n")
         os.replace(path + ".new", path)
         inc = detect.standby_incident(window)
+        past = [json.loads(x) for x in old]
+        usual = watch.worse(window, past)
+        if usual is not None and self.session:
+            # Only the first long sleep after a repair: what changed since the last one before it?
+            gone = max(w["end"] for w in past if w["seconds"] >= 1800)
+            r = after.before(window["start"], self.session.home, acting=self.mine, window=window["start"] - gone)
+            if r:
+                inc = detect.standby_incident(window, round(usual), usual=usual)
+                inc["after"] = {**r, "text": after.words(r)}
         if inc and self.now and self.detector._ready(time.monotonic(), ("sleep", window["start"])):
             await self.file(inc, window)
 
@@ -408,6 +458,9 @@ class Daemon:
     async def answer(self, method, p, w=None):
         if method not in METHODS:
             raise ValueError("unknown method")
+        if self.stale and method in ("get_snapshot", "get_processes", "generate_report", "close_case"):
+            self.procs.sweep(time.monotonic(), detail=0.0)
+            self.stale = False
         if method == "get_snapshot":
             return self.snapshot()
         if method == "get_brief_line":
@@ -448,6 +501,13 @@ class Daemon:
             return await self.file(self.manual(p.get("key")), self.standby, tell=False)
         if method == "list_reports":
             return self.store().index(int(p.get("limit", 30)), bool(p.get("closed")))
+        if method == "get_repair":
+            if not self.session:
+                return None
+            n = int(p["case"])
+            with self.mine():
+                own = repair.read(repair.own(self.session.home, n, "perfguard"))
+            return repair.summary(own, [m for m in map(repair.read, repair.steps(f"p{n}")) if m], self.session.home)
         store = self.store()
         n = p.get("case") or store.latest()
         r = store.read(int(n))
@@ -461,6 +521,7 @@ class Daemon:
             note = "".join(c for c in str(p.get("note") or "") if c.isprintable())[:300]
             store.finish(r["case"], note)
             (self.open or {}).pop(r["case"], None)
+            self.forget(r)
             print(f"case {r['case']}: done", flush=True)
             if self.session:
                 await self.session.dismiss(r["case"])
@@ -468,10 +529,16 @@ class Daemon:
             return {"case": r["case"], "note": note}
         r["prompt"] = prompt.build(r)  # older cases get today's question too
         if method == "get_report":
-            return r
+            return self.undoable(r)
         # The daemon has no network. It hands out the checked text; `perfguard dispatch` sends it as the user.
         print(f"case {r['case']}: prompt handed out for sending", flush=True)
         return {"case": r["case"], "prompt": r["prompt"]}
+
+    def forget(self, r):
+        if r["rule"] == "after":
+            self.watch.over(report.about(r) or "heat")
+        if self.session:
+            self.session.undo.pop(r["case"], None)
 
     async def settle(self, t):
         """Close what is over, but not what keeps coming back."""
@@ -483,12 +550,13 @@ class Daemon:
                 if r:
                     self.open[n] = [r["rule"], report.about(r), r["title"], None]
         active = {r.key for r in self.detector.rules if r.active}
-        known = {r.key for r in self.detector.rules} | {"wakeups", "smooth"}
+        known = {r.key for r in self.detector.rules} | {"wakeups", "smooth", "after"}
         for n, c in list(self.open.items()):
             rule, key, title, calm = c
             if rule not in known:  # asked for by hand, or a finished night: for the owner to judge
                 del self.open[n]
-            elif rule in active or (rule == "wakeups" and key in self.detector.waking) or (rule == "smooth" and not self.smooth.proved(key)):
+            elif rule in active or (rule == "wakeups" and key in self.detector.waking) or (rule == "smooth" and not self.smooth.proved(key)) \
+                    or (rule == "after" and self.watch.still(key or "heat", self.now)):
                 c[3] = None  # not scrolling at all proves nothing
             elif calm is None:
                 c[3] = t
@@ -497,6 +565,7 @@ class Daemon:
                 if self.returns(store, rule, key) >= 2:
                     continue  # the third time in a day is no accident
                 store.finish(n, ALONE)
+                self.forget({"case": n, "rule": rule, "culprit": {"key": key}})
                 print(f"case {n}: went away by itself", flush=True)
                 if self.session:
                     try:
@@ -526,6 +595,8 @@ class Daemon:
             return r["title"].lower()
         if r["rule"] == "smooth" and self.smooth.verdict(time.monotonic(), report.about(r)):
             return r["title"].lower() + ", just now"
+        if r["rule"] == "after" and self.watch.still(key or "heat", self.now):
+            return r["title"].lower()
         g = next((x for x in self.now["groups"] if x["key"] == key), None)
         if r["rule"] == "manual" and r["unit"] == "impact" and g and g["impact"] >= r["limit"]:
             return f"{g['name']} still weighs {g['impact']:g}, limit {r['limit']}"
@@ -594,6 +665,7 @@ class Daemon:
                     await self.session.notify(0, "Charging slowly", text, False)
                 if t - self.last["settle"] >= 30 and self.session:
                     self.last["settle"] = t
+                    self.look_for_repair(t)
                     await self.settle(t)
                 if self.session and t - self.last["screen"] >= (10 if self.watched() else 60):
                     self.last["screen"] = t

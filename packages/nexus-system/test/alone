@@ -1,0 +1,31 @@
+#!/bin/bash
+# nexus-update and the repairs of the guards: one change at a time. In a box, as a made-up administrator, with a made-up pacman.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "${1:-}" != in ]; then
+  exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /var/lib --tmpfs /var/cache bash test/alone in
+fi
+mkdir -p /tmp/bin /var/lib/nexus /var/cache/pacman/pkg; export PATH=/tmp/bin:/usr/bin
+cat > /tmp/bin/pacman <<'P'
+#!/bin/bash
+echo "$*" >> /tmp/calls
+case $1 in
+  -Qu) [[ -e /tmp/asked ]] && echo "x 1-1 -> 2-1"; : > /tmp/asked ;; # nothing for the trial on a copy, then something
+  -Q) echo "x 1-1" ;;
+  -Su) [[ ! -e /proc/self/fd/9 ]] || echo "pacman got the lock" >> /tmp/calls; flock -n /run/nexus-check.lock true && echo "not locked" >> /tmp/calls; : ;;
+esac
+P
+printf '#!/bin/bash\necho 100\n' > /tmp/bin/nexus-check; printf '#!/bin/bash\n: > "$2"\n' > /tmp/bin/repo-add; chmod 755 /tmp/bin/*
+u() { rm -f /tmp/asked /tmp/calls; code=0; out=$(bash root/usr/bin/nexus-update "$@" 2>&1 <<<y) || code=$?; }
+ok() { echo "FAILED: $1 ($code) $out"; cat /tmp/calls; exit 1; }
+u; [[ $code = 0 ]] && grep -q '^-Su' /tmp/calls || ok "an update runs"
+! grep -q "got the lock\|not locked" /tmp/calls || ok "pacman runs under the lock, without getting it"
+flock -n /run/nexus-check.lock true || ok "the lock is free afterwards"
+echo "x 1-1" > /var/lib/nexus/last-update
+exec 8>/run/nexus-check.lock; flock -n 8
+u; [[ $code = 75 && $out == *"Another change is being made right now"* ]] && ! grep -q '^-Su' /tmp/calls || ok "no update during a repair"
+u undo; [[ $code = 75 && $out == *"Another change is being made right now"* ]] || ok "no undo during a repair"
+echo p > /tmp/x-1-1-any.pkg.tar.zst
+u add /tmp/x-1-1-any.pkg.tar.zst; [[ $code = 0 && -e /var/lib/nexus/repo/x-1-1-any.pkg.tar.zst ]] || ok "a repair may add a package"
+u check; [[ $code = 0 ]] || ok "looking for updates is always fine"
+echo "nexus-update alone: ok"

@@ -1,47 +1,53 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Print the state behind the quick settings as KEY=VALUE lines. Reads only.
+# The shell runs this often, so files are read without starting a program, and one
+# question each to NetworkManager and ModemManager answers everything about them.
+# Sound, microphone, Bluetooth, power saver and voice are read by the shell itself (Sys.qml).
 state=${XDG_STATE_HOME:-$HOME/.local/state}/nexus
-t() { timeout 3 "$@" 2>/dev/null; }
-yn() { if "$@" >/dev/null 2>&1; then echo on; else echo off; fi; }
+get() { v=; [ -r "$1" ] && read -r v < "$1" 2>/dev/null; :; }
 # A setting is on when its file exists and does not say "off".
-flag() { if [ -e "$state/$1" ] && [ "$(cat "$state/$1")" != off ]; then echo on; else echo off; fi; }
-dev=$(t nmcli -t -f TYPE,STATE,CONNECTION dev)
-act=$(t nmcli -t -f TYPE,NAME con show --active)
-rf=$(t rfkill -rn -o TYPE,SOFT)
-echo "wifi=$([ "$(t nmcli radio wifi)" = enabled ] && echo on || echo off)"
-echo "wifiName=$(echo "$dev" | sed -n 's/^wifi:connected:/X/p' | head -1 | cut -c2-)"
-echo "data=$(echo "$dev" | grep -q '^gsm:connected' && echo on || echo off)"
-echo "bluetooth=$(t bluetoothctl show | grep -q 'Powered: yes' && echo on || echo off)"
+flag() { if [ -e "$state/$1" ]; then get "$state/$1"; [ "$v" = off ] && echo off || echo on; else echo off; fi; }
+all() { timeout 3 busctl call "$1" "$2" org.freedesktop.DBus.ObjectManager GetManagedObjects --json=short 2>/dev/null; }
+{ all org.freedesktop.NetworkManager /org/freedesktop; all org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1; } | jq -rs '
+  def on: if . then "on" else "off" end;
+  (map(.data[0]) | add // {}) as $o
+  | "org.freedesktop.NetworkManager" as $n | "org.freedesktop.ModemManager1.Modem" as $m
+  | [$o[] | .[$n + ".Device"] // empty | select(.State.data == 100)] as $up
+  | ([$o[] | select(has($m))][0] // {}) as $modem
+  | (($modem[$m].AccessTechnologies.data // 0) | floor) as $t
+  | def bit($b): ($t / $b | floor) % 2 == 1;
+  ($up | map(select(.DeviceType.data == 2))[0].ActiveConnection.data) as $wifi
+  | "wifi=\($o["/org/freedesktop/NetworkManager"][$n].WirelessEnabled.data == true | on)",
+    "wifiName=\(if $wifi then $o[$wifi][$n + ".Connection.Active"].Id.data // "" else "" end)",
+    "data=\($up | any(.DeviceType.data == 8) | on)",
+    "hotspot=\([$o[] | .[$n + ".Connection.Active"] // empty] | any(.Id.data == "Hotspot" and .Type.data == "802-11-wireless") | on)",
+    "carrier=\($modem[$m + ".Modem3gpp"].OperatorName.data // "")",
+    "tech=\(if bit(32768) then "5gnr" elif bit(16384) then "lte" elif bit(512) then "hspa+" elif bit(64) or bit(128) or bit(256) then "hspa" elif bit(32) then "umts" elif bit(16) then "edge" elif bit(8) then "gprs" elif bit(2) then "gsm" else "" end)"'
 echo "airplane=$(flag airplane)"
-echo "hotspot=$(echo "$act" | grep -qx '802-11-wireless:Hotspot' && echo on || echo off)"
-echo "nfc=$(echo "$rf" | grep -q '^nfc unblocked' && echo on || echo off)"
-echo "location=$([ "$(systemctl is-enabled nexus-gnss-nmea.socket 2>/dev/null)" = enabled ] && echo on || echo off)"
-echo "saver=$([ "$(t powerprofilesctl get)" = power-saver ] && echo on || echo off)"
-echo "torch=$([ "$(cat /sys/class/leds/white:torch/brightness 2>/dev/null || echo 0)" -gt 0 ] && echo on || echo off)"
-echo "glyph=$([ "$(cat /sys/class/leds/white:glyph-1-0/brightness 2>/dev/null || echo 0)" -gt 0 ] && echo on || echo off)"
-echo "night=$(yn pgrep -u "$(id -u)" -x hyprsunset)"
-echo "record=$(yn pgrep -u "$(id -u)" -x wf-recorder)"
-echo "dark=$(t gsettings get org.gnome.desktop.interface color-scheme | grep -q dark && echo on || echo off)"
-echo "mic=$(t wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED && echo off || echo on)"
-echo "sound=$(t wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q MUTED && echo off || echo on)"
+nfc=off; for r in /sys/class/rfkill/*; do get "$r/type"; [ "$v" = nfc ] && { get "$r/soft"; [ "$v" = 0 ] && nfc=on; }; done; echo "nfc=$nfc"
+location=off; for w in /etc/systemd/system/*.wants/nexus-gnss-nmea.socket; do [ -e "$w" ] && location=on; done; echo "location=$location"
+led() { get "/sys/class/leds/$1/brightness"; [ "${v:-0}" -gt 0 ] && echo on || echo off; }
+echo "torch=$(led white:torch)"
+echo "glyph=$(led white:glyph-1-0)"
+busy=$(pgrep -u "$(id -u)" -lx 'hyprsunset|wf-recorder')
+case $busy in *hyprsunset*) echo night=on ;; *) echo night=off ;; esac
+case $busy in *wf-recorder*) echo record=on ;; *) echo record=off ;; esac
+case $(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null) in *dark*) echo dark=on ;; *) echo dark=off ;; esac
+lang=$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null)
+case $lang in "[('xkb', '"*) lang=${lang#"[('xkb', '"}; echo "lang=${lang%%"'"*}" ;; *) echo lang= ;; esac
 echo "awake=$(flag stay-awake)"
 echo "dnd=$(flag dnd)"
 echo "rotate=$(flag rotate)"
-echo "timeout=$(cat "$state/screen-timeout" 2>/dev/null || echo 60)"
-echo "lang=$(t gsettings get org.gnome.desktop.input-sources sources | sed -n "s/^\[('xkb', '\([^']*\)').*/\1/p")"
-m=$(t mmcli -m any -K)
-echo "carrier=$(echo "$m" | sed -n 's/^modem.3gpp.operator-name *: *//p')"
-echo "tech=$(echo "$m" | sed -n 's/^modem.generic.access-technologies.value.* *: *//p' | xargs)"
-echo "signal=$(echo "$m" | sed -n 's/^modem.generic.signal-quality.value *: *//p')"
-echo "voice=$(t voxtype status | head -1)"
-for z in /sys/class/thermal/thermal_zone*; do case $(cat "$z/type" 2>/dev/null) in cpuss0*) echo "temp=$(cat "$z/temp")" ;; esac; done
+get "$state/screen-timeout"; echo "timeout=${v:-60}"
+for z in /sys/class/thermal/thermal_zone*; do get "$z/type"; case $v in cpuss0*) get "$z/temp"; echo "temp=$v"; break ;; esac; done
 # FAULT_GUARD knows better than systemd alone: it also sees crashes, and what is solved.
-n=$(sed -n 's/^FAULTS \([0-9][0-9]*\) .*/\1/p' /run/faultguard/brief 2>/dev/null)
+get /run/faultguard/brief; n= fault=
+case $v in "FAULTS "[0-9]*) v=${v#FAULTS }; n=${v%% *}; [ "$n" = 0 ] || { v=${v#* }; fault="FAULT // ${v#* }"; } ;; esac
 echo "failed=${n:-$( (systemctl --failed --plain --no-legend; systemctl --user --failed --plain --no-legend) 2>/dev/null | wc -l)}"
-echo "fault=$(sed -n '/^FAULTS 0 /d; s/^FAULTS [0-9]* [^ ]* /FAULT \/\/ /p' /run/faultguard/brief 2>/dev/null)"
-echo "mem=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "%.1f / %.1f GiB", (t-a)/1048576, t/1048576}' /proc/meminfo)"
+echo "fault=$fault"
 # PERF_GUARD's one line, if it is installed and something is wrong
-echo "perf=$(grep -v nominal /run/perfguard/brief 2>/dev/null)"
-echo "up=$(awk '{h=int($1/3600); printf "%dh %dm", h, ($1%3600)/60}' /proc/uptime)"
-echo "light=$(brightnessctl -c backlight -m 2>/dev/null | cut -d, -f4 | tr -d %)"
+get /run/perfguard/brief; case $v in *nominal*) v= ;; esac; echo "perf=$v"
+awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} FILENAME=="/proc/uptime"{h=int($1/3600); printf "up=%dh %dm\n", h, ($1%3600)/60}
+  END{printf "mem=%.1f / %.1f GiB\n", (t-a)/1048576, t/1048576}' /proc/meminfo /proc/uptime
+for l in /sys/class/backlight/*; do get "$l/brightness"; b=$v; get "$l/max_brightness"; [ -n "$b" ] && [ "${v:-0}" -gt 0 ] && echo "light=$(((b * 100 + v / 2) / v))"; break; done

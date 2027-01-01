@@ -1,0 +1,39 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""send-notes FOLDER USER@PHONE: give the phone's AI our own notes as background.
+
+FOLDER holds one folder for each skill (SKILL.md and references/*.md). Only these files go, and only to
+your phone: ~/.local/share/nexus/notes. Nothing is sent if a note holds something that names you or the phone."""
+import glob
+import io
+import os
+import re
+import subprocess
+import sys
+import tarfile
+
+PRIVATE = {"a hardware address": r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "a long number (IMEI, SIM or account)": r"(?<![\w.])\d{14,20}(?![\w.])", "a phone number": r"(?<![\w.])\+\d[\d ()-]{7,16}\d(?!\w)",
+           "a key": r"\b(sk-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA\w{16})\b|BEGIN [A-Z ]*PRIVATE KEY", "a mail address": r"\b[\w.+-]+@(?!.*\.(service|socket|timer)\b)[\w-]+\.(com|net|org|bg|de|io)\b",
+           "a password": r"(?i)\b(password|passphrase|pin|token)\s*[=:]\s*[`\"']?\S*\d\S*"}
+
+if len(sys.argv) != 3 or sys.argv[2].startswith("-"):
+    sys.exit(__doc__)
+base, host = sys.argv[1].rstrip("/"), sys.argv[2]
+names = sorted(glob.glob(glob.escape(base) + "/*/SKILL.md") + glob.glob(glob.escape(base) + "/*/references/*.md"))
+if not names:
+    sys.exit(f"no notes in {base}")
+bad = []
+for f in names:
+    with open(f, encoding="utf-8") as x:
+        for n, line in enumerate(x, 1):
+            bad += [f"{os.path.relpath(f, base)}:{n}: {what}" for what, rx in PRIVATE.items() if re.search(rx, line)]
+if bad:
+    sys.exit("Not sent. Take this out first:\n" + "\n".join(bad))
+pack = io.BytesIO()
+with tarfile.open(fileobj=pack, mode="w") as t:
+    for f in names:
+        t.add(f, os.path.relpath(f, base), filter=lambda i: i.replace(uid=0, gid=0, uname="", gname="", mode=0o600, deep=False))
+# Unpacked beside the old ones first, so the phone never has half of them.
+r = subprocess.run(["ssh", host, 'set -e; umask 077; d=$HOME/.local/share/nexus; mkdir -p "$d"; rm -rf "$d/notes.new"; mkdir "$d/notes.new"; tar -xf - -C "$d/notes.new"; rm -rf "$d/notes"; mv "$d/notes.new" "$d/notes"'],
+                   input=pack.getvalue())
+sys.exit(f"the phone did not take them (ssh {r.returncode})" if r.returncode else print(f"{len(names)} notes are on the phone"))

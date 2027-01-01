@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-check
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Tests every change on Nexus-OS with fixed rules, puts bad ones back, and finds fitting notes"
+arch=(any)
+license=(MIT)
+depends=(python systemd pacman libarchive lua qt6-declarative pipewire sudo desktop-file-utils util-linux kmod)
+options=(!strip !debug)
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-check"
+  install -d "$lib/nexuscheck"
+  install -m644 nexuscheck/*.py "$lib/nexuscheck/"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/nexuscheck"
+  install -Dm755 -t "$pkgdir/usr/bin" bin/nexus-check bin/nexus-notes
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" systemd/nexus-check-recover.service
+  install -d "$pkgdir/usr/lib/systemd/system/sysinit.target.wants"
+  ln -s ../nexus-check-recover.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

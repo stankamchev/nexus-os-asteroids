@@ -98,6 +98,14 @@ try:
     n = tools().count("pw-play"); phone.send("ims-in 0899000111"); nx.until(state(1, "incoming"), "with the agent"); time.sleep(0.4)
     assert tools().count("pw-play") == n, "no double ringing"
     phone.send("ims-end"); nx.until(state(0), "over")
+    # the shell is told when the network changes, and not for every change of a signal's strength
+    NM, MM = "org.freedesktop.NetworkManager", "org.freedesktop.ModemManager1"
+    for iface, prop, told in ((NM, "ActiveConnections", 1), (NM, "WwanEnabled", 1), (NM + ".Connection.Active", "State", 1), (MM + ".Modem", "AccessTechnologies", 1),
+                              (NM + ".AccessPoint", "Strength", 0), (MM + ".Modem", "SignalQuality", 0), (NM, "Checkpoints", 0)):
+        while not nx.q.empty(): nx.q.get()
+        phone.send(f"changed {iface} {prop}")
+        if told: nx.until(lambda x: x == '{"network": true}', f"{prop} is passed on", 2)
+        else: time.sleep(0.3); assert nx.q.empty(), f"{prop} is left out"
     print("nexus-calls tests passed")
 finally:
     nx.p.kill(); phone.p.kill()

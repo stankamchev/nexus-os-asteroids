@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 [Unit]
+# Not for root: each login from a computer starts root's own services, and two of these get in each other's way.
+ConditionUser=!root
 Description=Reattach omatel-agent to ModemManager SMS after SIM PIN unlock
 After=omatel-agent.service
 

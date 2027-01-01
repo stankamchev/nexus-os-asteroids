@@ -296,6 +296,7 @@ class Processes:
             for k in ("cpu", "io", "gpu", "faults"):
                 g[k] = round(g[k], 1)
             g["wake"] = round(g["wake"])
+            g["service"] = g["cgroup"].startswith("/system.slice/")
             del g["top"], g["cgroup"]
         return sorted(out.values(), key=lambda g: (-g["impact"], -g["rss"], g["key"]))
 

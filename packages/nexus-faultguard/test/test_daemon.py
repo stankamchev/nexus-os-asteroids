@@ -17,7 +17,7 @@ class Desk:
     uid = 1000
 
     def __init__(self):
-        self.said, self.gone, self.errors, self.texts, self.started = [], [], [], [], []
+        self.said, self.gone, self.errors, self.texts, self.started, self.undo = [], [], [], [], [], {}
 
     def shown_as(self, case):
         return 0
@@ -108,6 +108,57 @@ def test_old_faults_do_not_ring(d):
 def test_a_strange_entry_does_not_stop_the_watch(d):
     go(d.entry({"MESSAGE_ID": dm.journal.CORE, "COREDUMP_PID": "x", "__CURSOR": "c9"}))
     assert d.cursor == "c9"
+
+
+def test_a_new_fault_after_a_repair_offers_to_undo_it(d):
+    from nexuscheck import repair
+    now = time.time()
+    f = repair.own(d.home, 12, "perfguard")
+    os.makedirs(f)
+    made = {"t": now - 200, "end": now - 120, "state": "done", "files": [{"path": "/x"}], "packages": []}
+    repair.write(f + "/repair.json", made)
+    asyncio.run(d.entry(r.core(t=now)))
+    c = next(iter(d.cases.open.values()))
+    assert c["why"].startswith("It began 2 minutes after the repair of PERF_GUARD case 12. Undo that repair?") and d.desk.undo == {1: "perfguard undo 12"}
+    assert d.desk.texts[0][0].startswith("It began") and "may be chance" in c["prompt"]
+    assert asyncio.run(d.answer("get_case", {"case": 1}))["after"]["undone"] is False
+    repair.write(f + "/repair.json", {**made, "state": "undone"})
+    assert asyncio.run(d.answer("get_case", {"case": 1}))["after"]["undone"] is True
+    asyncio.run(d.answer("close_case", {"case": 1, "force": True}))
+    assert d.desk.undo == {}
+    asyncio.run(d.entry(r.unit(t=now)))  # the repair is gone, so it is not to blame
+    c = next(iter(d.cases.open.values()))
+    assert "after" not in c and "repair" not in d.desk.texts[-1][0]
+
+
+def test_the_buttons_of_a_notification(tmp_path):
+    from faultguard.desk import Desk as Real
+    k = Real(1000, 1000, str(tmp_path))
+    sent, did = [], []
+
+    class Line:
+        async def call(self, *a):
+            sent.append(a[-1][5])
+            return (5,)
+
+    async def connect():
+        return Line()
+
+    async def hyprland(x):
+        did.append(x)
+    k.connect, k.hyprland = connect, hyprland
+
+    async def go():
+        await k.notify(3, "t", "x", True)
+        k.undo[3] = "perfguard undo 12"
+        await k.notify(3, "t", "x", True)
+        await k.notify(3, "t", "x", None)
+        for what in ("undo", "fix", "default"):
+            k._signal("ActionInvoked", (5, what))
+        await asyncio.sleep(0.01)
+    asyncio.run(go())
+    assert [x[2::2] for x in sent] == [["fix"], ["fix", "undo"], []]
+    assert [x.split("'")[1] for x in did] == ["perfguard undo 12", "faultguard fix 3", "faultguard ui --case 3"]
 
 
 def test_closing(d):

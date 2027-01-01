@@ -18,7 +18,9 @@ from perfguard.fs import Fs
 from perfguard.report import acting_as
 from perfguard.soc import guard
 
-from . import __version__, SOCKET, evidence, journal, prompt, repair, sort
+from nexuscheck import after, repair
+
+from . import __version__, SOCKET, evidence, journal, prompt, sort
 from .cases import DAY, Cases, rate
 from .desk import SD, Desk, services, unit_state
 from .learn import Rules
@@ -135,6 +137,9 @@ class Daemon:
             c["why"] += f" It was repaired before, in case #{k['case']:03d}, so that repair did not hold."
         elif k and k["exact"]:
             c["why"] += f" Seen before, in case #{k['case']:03d}: {k['note']}"
+        if fresh and (r := after.before(f["t"], self.home, self.undo_root, self.mine)):
+            c["after"] = {**r, "text": after.words(r)}
+            c["why"] = c["after"]["text"] + " " + c["why"]  # first, because a notification shows three lines
         c["log"], c["package"] = await asyncio.gather(evidence.log_lines(f, self.run_cmd), self.package(f))
         clean = (await self.redactor()).clean({k: c[k] for k in ("name", "title", "why", "unit", "exe", "frame", "text", "log", "package", "report")})
         c.update(clean)
@@ -147,6 +152,10 @@ class Daemon:
                 await self.desk.start("look", c["case"])
         self.changed({"event": "case", "case": c["case"]})
 
+    def mine(self):
+        """For looking into the owner's folders with their rights."""
+        return acting_as(self.cases.uid, self.cases.gid)
+
     async def redactor(self):
         return redact.Redactor({**redact.identifiers(self.fs), **redact.modem(await self.run_cmd("mmcli", "-m", "any", "-K"))})
 
@@ -158,18 +167,7 @@ class Daemon:
         with acting_as(self.cases.uid, self.cases.gid):
             own = repair.read(repair.own(self.home, c["case"]))
         admin = [m for m in map(repair.read, repair.steps(c["case"], self.undo_root)) if m]
-        parts = [m for m in [own, *admin] if m]
-        files = [(f, m) for m in parts for f in m.get("files", [])]
-        changed = [x for m in parts for x in (m["packages"] or []) if isinstance(x, list)]
-        out = None
-        if running or files or changed:
-            states = {m["state"] for m in parts if m.get("files") or m["state"] == "open" or any(isinstance(x, list) for x in m["packages"] or [])}
-            out = {"state": "running" if running or "open" in states else "done" if "done" in states else "undone", "packages": changed,
-                   "files": [{"path": f["path"].replace(self.home + "/", "~/"), "what": "new" if not f["was"] else "removed" if not f["now"] else "changed", "diff": f["diff"],
-                              "admin": m is not own, "undone": m["state"] == "undone"} for f, m in files][:60],
-                   "admin": any(m["state"] == "done" for m in admin),
-                   "failed": [x for m in parts for x in m.get("failed", [])]}
-        c["repair"] = (await self.redactor()).clean(out)
+        c["repair"] = (await self.redactor()).clean(repair.summary(own, admin, self.home, running))
         self.cases.save(c)
 
     async def looked(self, c, fix, text):
@@ -189,6 +187,8 @@ class Daemon:
 
     async def tell(self, c, title, text, urgent):
         if self.desk:
+            if c.get("after"):
+                self.desk.undo[c["case"]] = after.undo(c["after"])
             try:
                 await self.desk.dismiss(c["case"])  # a changed notification neither rings nor wakes the phone, a new one does
                 await self.desk.notify(c["case"], title, text, urgent)
@@ -203,6 +203,8 @@ class Daemon:
         if by == "itself" and c.get("agent") and note in (ALONE, QUIET):
             note = "It stopped after the repair."
         self.cases.finish(c, note)
+        if self.desk:
+            self.desk.undo.pop(c["case"], None)
         mended = (c.get("repair") or {}).get("state") == "done" or c.get("commands")
         if c.get("agent") and (by == "agent" and note or by == "itself" and mended):  # when the owner closes it, nobody knows whether it helped
             self.rules.learn(c)
@@ -405,7 +407,7 @@ class Daemon:
         if not c:
             raise ValueError("no such case" if p.get("case") else "no open case")
         if method == "get_case":
-            return c
+            return {**c, "after": {**c["after"], "undone": after.undone(c["after"], self.home, self.undo_root, self.mine)}} if c.get("after") else c
         if method == "get_prompt":
             return {"case": n, "prompt": prompt.build(c, p.get("task", True)), "report": c["report"], "status": c["status"]}
         if method == "looked":

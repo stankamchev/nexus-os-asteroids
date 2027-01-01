@@ -14,7 +14,7 @@ class Rule:
         self.key, self.kind, self.seconds, self.title = key, kind, seconds, title
         self.value, self.limit, self.unit, self.blame, self.heavy_ok = value, limit, unit, blame, heavy_ok
         self.usual, self.media = limit, media or limit  # playing something is work, not idling
-        self.since = None
+        self.since, self.wait = None, seconds
         self.active = False
 
     def step(self, now, ctx):
@@ -23,6 +23,7 @@ class Rule:
         self.limit = self.media if ctx["profile"] == "media" else self.usual
         # With the screen just off, the chip is still warm from before.
         seconds = 300 if self.key == "score" and ctx["profile"] == "standby" else self.seconds
+        self.wait = seconds
         over = v is not None and (v < self.limit if self.key == "score" else v > self.limit)
         if self.heavy_ok and ctx["profile"] == "heavy":
             over = False
@@ -62,8 +63,12 @@ class Detector:
         self.tally, self.seen, self.at = {}, None, None  # (figure, group) -> [weight, the group at its worst]
 
     def pending(self, now):
-        """Something may be starting: worth a closer look, but not for ever."""
-        return any(r.since is not None and now - r.since < max(60, r.seconds if r.seconds < 60 else 0) for r in self.rules)
+        """Something may be starting: worth a closer look, but not for ever, and not for a rule that waits for minutes."""
+        return any(r.since is not None and r.wait < 60 and now - r.since < 60 for r in self.rules)
+
+    def near(self, now):
+        """A rule is broken, or will be in half a minute: somebody will have to be named."""
+        return any(r.active or r.since is not None and now - r.since > r.wait - 30 for r in self.rules)
 
     def _ready(self, now, key):
         if now < self.cooling.get(key, 0):
@@ -141,15 +146,31 @@ def incident(kind, rule, title, value, limit, unit, seconds, group):
             "sustained_s": seconds, "culprit": group}
 
 
-def standby_incident(window, limit=100, minimum=600):
-    """A finished sleep that used too much. Short sleeps and doubtful figures don't count."""
+def after_incident(found):
+    """Something from watch.py: higher than before a repair, though within the usual limits."""
+    key, figure, old, now, limit, seconds, g = found
+    if figure == "temp":
+        i = incident("THERMAL", "after", "The phone is hotter since a repair", now, limit, "\u00b0C", seconds, g)
+        i["note"] = f"{old:.0f} \u00b0C at most before it, now {now:.0f} \u00b0C."
+    else:
+        i = incident("PERF_SLOWDOWN", "after", f"{g['name']} works harder since a repair", now, limit, "% CPU", seconds, g)
+        i["note"] = f"{old:.0f}% of a core at most before it, now {now:.0f}%."
+    i["watch"] = key
+    return i
+
+
+def standby_incident(window, limit=100, minimum=600, usual=None):
+    """A finished sleep that used too much. Short sleeps and doubtful figures don't count. usual: what it was before a repair."""
     if not window or not window["discharging"] or window["ma"] is None or window["seconds"] < minimum:
         return None
-    if window["ma"] - window["error_ma"] <= limit:
+    if window["ma"] - window["error_ma"] <= limit and usual is None:
         return None
     src = window["wakeups"] or window["irqs"]
     name = src[0][0] if src else "unknown"
     g = {"key": "sleep:" + name, "name": name, "unit": "wakeup source", "pid": 0, "start": 0, "cpu": 0, "rss": 0, "io": 0, "gpu": 0,
          "wake": round(src[0][1] / max(1, window["seconds"]), 2) if src else 0, "impact": 100, "level": "IMPACT: HIGH", "ma": round(window["ma"] - 65),
          "critical": True, "pids": 0}
-    return incident("BATTERY_DRAIN", "standby", "The phone used too much battery while asleep", window["ma"], limit, "mA", window["seconds"], g)
+    i = incident("BATTERY_DRAIN", "standby", "The phone used too much battery while asleep" if usual is None else "Sleep uses more battery since a repair", window["ma"], limit, "mA", window["seconds"], g)
+    if usual is not None:
+        i["note"] = f"Usually about {usual:.0f} mA while asleep, this time {window['ma']:.0f} mA."
+    return i

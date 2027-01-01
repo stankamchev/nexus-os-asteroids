@@ -5,9 +5,8 @@ import contextlib
 import json
 import time
 
+from nexuscheck import repair
 from perfguard.report import acting_as
-
-from . import repair
 
 DAY = 86400
 TIMES = 3  # so often a day is enough: then it needs a better repair

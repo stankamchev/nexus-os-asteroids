@@ -16,7 +16,7 @@ s keep; s off; is off "off"
 grep -q '^\[Autologin\]' <(s try; cat "$t/etc/sddm.conf.d/zz-nexus.conf")
 bash test/agent.sh
 lua test/keys.lua
-dbus-run-session -- python3 test/calls.py
+dbus-run-session --config-file=test/bus.conf -- python3 test/calls.py
 # Every part must load. Windows need a display, so files with one are left out.
 if command -v qs >/dev/null; then
   mkdir -p "$t/run"; chmod 700 "$t/run"; cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"
@@ -27,7 +27,7 @@ if command -v qs >/dev/null; then
     echo '  Timer { interval: 500; running: true; onTriggered: { console.log("PARTS LOADED"); Qt.quit() } }'; echo '}'; } > "$t/parts.qml"
   mv "$t/parts.qml" "$t/shell/shell.qml"
   env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE HOME="$t" XDG_RUNTIME_DIR="$t/run" QT_QPA_PLATFORM=offscreen NEXUS_TEST=1 \
-    dbus-run-session -- timeout 10 qs -p "$t/shell/shell.qml" >"$t/load" 2>&1 || true
+    dbus-run-session --config-file=test/bus.conf -- timeout 10 qs -p "$t/shell/shell.qml" >"$t/load" 2>&1 || true
   grep -q "PARTS LOADED" "$t/load" || { echo "FAIL: the shell does not load"; grep -E "ERROR|caused by" "$t/load"; exit 1; }
   echo "loaded: $(grep -c Component "$t/shell/shell.qml") parts"
 fi

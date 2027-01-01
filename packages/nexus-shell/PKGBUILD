@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 pkgname=nexus-shell
-pkgver=0.7.5
+pkgver=0.8.1
 pkgrel=1
 pkgdesc="Nexus-OS phone session: Hyprland config, Quickshell interface, lock, keys and sleep"
 arch=(any)
 license=(MIT)
-depends=(nexus-device-asteroids hyprland quickshell uwsm sddm squeekboard foot brightnessctl grim jq
+depends=(nexus-device-asteroids hyprland quickshell uwsm sddm squeekboard foot brightnessctl grim jq systemd qt6-declarative
          wireplumber libpulse networkmanager modemmanager bluez-utils gsettings-desktop-schemas glib2
          ttf-jetbrains-mono-nerd noto-fonts python-dbus python-gobject
          pipewire-audio sound-theme-freedesktop libnotify iio-sensor-proxy

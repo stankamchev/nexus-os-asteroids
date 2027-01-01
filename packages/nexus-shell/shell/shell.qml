@@ -1,4 +1,11 @@
 //@ pragma UseQApplication
+// GLES for the shell only: screen capture and depth on Adreno 810.
+//@ pragma Env QSG_RHI_BACKEND = opengl
+//@ pragma Env FD_MESA_DEBUG = gmem
+// Small texture areas: every window gets one, and there is little to put in.
+// QSG_TRANSIENT_IMAGES=1 would save more, but crashes Qt 6.12.1 with the glass panels (Backdrop.qml).
+//@ pragma Env QSG_ATLAS_WIDTH = 512
+//@ pragma Env QSG_ATLAS_HEIGHT = 512
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -81,6 +88,19 @@ ShellRoot {
     bodySupported: true; actionsSupported: true; imageSupported: true; keepOnReload: true
     onNotification: n => { n.tracked = true; if (!n.lastGeneration) root.announce(n) }
   }
+  // When each one came. An app may change a notification later (the next message of a chat): that counts as new.
+  property var arrived: ({})
+  function stamp(n) { const a = {}; for (const o of notes) if (arrived[o.id]) a[o.id] = arrived[o.id]; a[n.id] = Date.now(); arrived = a }
+  Instantiator {
+    model: server.trackedNotifications
+    delegate: Connections {
+      required property var modelData
+      target: modelData
+      Component.onCompleted: if (!root.arrived[modelData.id]) root.stamp(modelData)
+      function onSummaryChanged() { root.stamp(modelData) }
+      function onBodyChanged() { root.stamp(modelData) }
+    }
+  }
   // Like on any phone: a card over whatever is open, a buzz and a sound.
   property var pop: null
   property int popMore: 0
@@ -153,23 +173,16 @@ ShellRoot {
     CallView { anchors.fill: parent }
   }
 
+  // Wallpaper and home screen in one window: one full picture less to keep and to put together.
   PanelWindow {
     color: Theme.base
     anchors { top: true; bottom: true; left: true; right: true }
-    WlrLayershell.namespace: "nexus-wallpaper"
+    WlrLayershell.namespace: "nexus-home"
     WlrLayershell.layer: WlrLayer.Background
     exclusionMode: ExclusionMode.Ignore
     Image { anchors.fill: parent; fillMode: Image.PreserveAspectCrop; source: Theme.wallpaper }
-  }
-  PanelWindow {
-    color: "transparent"
-    anchors { top: true; bottom: true; left: true; right: true }
-    WlrLayershell.namespace: "nexus-home"
-    WlrLayershell.layer: WlrLayer.Bottom
-    exclusionMode: ExclusionMode.Normal
     Home {
-      anchors.fill: parent
-      screenY: bar.exclusiveZone
+      anchors { fill: parent; topMargin: bar.exclusiveZone; bottomMargin: navBar.exclusiveZone }
       visible: root.atHome // not behind see-through terminals
       notes: root.notes
       dock: [
@@ -241,6 +254,7 @@ ShellRoot {
 
   // Back (hold: close the app), home (on the home screen: all apps), recent apps
   PanelWindow {
+    id: navBar
     implicitHeight: 34; color: root.atHome && !detail.open ? "transparent" : Theme.base
     anchors { bottom: true; left: true; right: true }
     exclusiveZone: 34
@@ -341,7 +355,7 @@ ShellRoot {
   Detail { id: detail }
   Shade {
     id: shade
-    time: clock.date; notes: root.notes
+    time: clock.date; notes: root.notes; arrived: root.arrived
     onDetail: page => { root.closeAll(); detail.page = page }
     onAgent: root.openAgent()
     onPower: { root.closeAll(); power.open = true }

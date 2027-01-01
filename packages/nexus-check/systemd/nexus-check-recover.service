@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# After a crash or a forced restart: puts back a repair whose test was not over. Skipped if there is none.
+[Unit]
+Description=Put back a change that was still on trial
+ConditionPathExistsGlob=/var/lib/faultguard/undo/*/pending
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target display-manager.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nexus-check as-root recover
+TimeoutStartSec=180

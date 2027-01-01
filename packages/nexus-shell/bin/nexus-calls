@@ -3,7 +3,8 @@
 """Follow and control phone calls for the Nexus shell.
 
 VoLTE calls come from imsd (net.catcrafts.IMS1), the rest from ModemManager.
-Prints the whole state as one JSON line whenever it changes. Reads commands,
+Prints the whole state as one JSON line whenever it changes, and
+{"network": true} when the network does. Reads commands,
 one per line, on stdin:
     accept ID | hangup ID | mute on|off | speaker on|off | dtmf ID KEY | silence
 Numbers and names only go to stdout, never to a log. Ending this program does
@@ -27,6 +28,7 @@ from gi.repository import GLib
 
 IMS, IMS_PATH = "net.catcrafts.IMS1", "/net/catcrafts/IMS1"
 MM, MM_PATH = "org.freedesktop.ModemManager1", "/org/freedesktop/ModemManager1"
+NM, NM_PATH = "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager"
 VOICE, CALL = MM + ".Modem.Voice", MM + ".Call"
 AUDIO, AUDIO_PATH = "org.mobian_project.CallAudio", "/org/mobian_project/CallAudio"
 AGENT, CARD = "org.omamobile.Phone1", "org.omamobile.CallCard"
@@ -127,6 +129,10 @@ class Calls:
         system.watch_name_owner(IMS, lambda o: self.ims_load() if o else self.drop_all("ims:"))
         system.watch_name_owner(MM, lambda o: self.mm_load() if o else self.drop_all("mm:"))
         session.watch_name_owner(AGENT, self.agent_changed)
+        system.add_signal_receiver(self.network, "PropertiesChanged", PROPS, NM, NM_PATH, arg0=NM)
+        # arg0: the bus then leaves out everything else, such as each change of a signal's strength.
+        system.add_signal_receiver(self.network, "PropertiesChanged", PROPS, NM, arg0=NM + ".Connection.Active")
+        system.add_signal_receiver(self.network, "PropertiesChanged", PROPS, MM, arg0=MM + ".Modem")
         try:  # omatel-agent then leaves the call screen to us
             self.card = dbus.service.BusName(CARD, session, do_not_queue=True)
         except dbus.DBusException:
@@ -179,6 +185,12 @@ class Calls:
 
     def ims_gone(self, uni):
         self.drop("ims:" + uni)
+
+    def network(self, iface, changed, _gone):
+        """Not about calls: tells the shell to look at the network again, so that it need not keep asking."""
+        what = {NM: {"ActiveConnections", "WirelessEnabled", "WwanEnabled"}, NM + ".Connection.Active": {"State"}, MM + ".Modem": {"AccessTechnologies"}}
+        if what.get(str(iface), set()) & set(changed):
+            self.out('{"network": true}')
 
     def mm_load(self):
         def got(objects):

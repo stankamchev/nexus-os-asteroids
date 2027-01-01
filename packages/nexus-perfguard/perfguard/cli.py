@@ -122,25 +122,93 @@ def reports(a):
 
 
 def prompt(a):
-    print(rpc("dispatch_ai_prompt", case=a.case)["prompt"])
+    print(with_notes(rpc("dispatch_ai_prompt", case=a.case)["prompt"]))
 
 
 def dispatch(a):
     from . import dispatch as d
     cfg = d.config()
     r = rpc("dispatch_ai_prompt", case=a.case)
-    sys.exit(d.send(r["case"], r["prompt"], cfg))
+    sys.exit(d.send(r["case"], with_notes(r["prompt"]), cfg))
+
+
+def with_notes(question):
+    """Our own notes stay in the owner's folder, so they join here and not in the service."""
+    from nexuscheck import notes
+    from .prompt import TASK
+    from .redact import Redactor
+    lines = question.split("\n")
+    words = [x for i, x in enumerate(lines) if x.startswith("INCIDENT:") or i and lines[i - 1].startswith(("PRIMARY SUSPECT", "INCIDENT:", "SCROLLING"))]
+    return notes.into(question, " ".join(words), TASK, Redactor().text)[0]
+
+
+def own_part(case):
+    return f"{os.path.expanduser('~')}/.local/state/perfguard/repairs/case-{case:03d}"
+
+
+def toast(text):
+    print(text)
+    try:
+        subprocess.run(["nexus-ipc", "toast", text.upper()], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def to_agent():
+    hyprctl("dispatch", "hl.dsp.focus({ window = 'class:^nexus-agent$' })")
+
+
+def turn(who, case, folder, js=False, ours=False):
+    """Take the turn to change something, or say who has it and stop. ours: this case's own agent may go on."""
+    from nexuscheck import slot
+    from .dispatch import say
+    s = slot.take(who, case, "" if ours else folder)  # an undo finishes the folder itself, and has the turn to its end
+    same = s and (s["who"], s["case"]) == (who, case)
+    if s and not (same and ours):
+        text = "Your agent is already working on this case." if same else slot.words(s)
+        say("busy", text) if js else toast(text)
+        to_agent()
+        sys.exit(slot.BUSY)
+    if s:
+        return True  # the agent of this case is still at work
+    for guard, n in slot.wrap_up(folder):
+        if guard == "FAULT_GUARD":  # its list still says that somebody is at work
+            try:
+                subprocess.run(["faultguard", "sync", str(n)], capture_output=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def afresh(folder):
+    """The agent undid its try and goes on with another: that one is copied, watched and checked as well."""
+    from nexuscheck import repair, slot
+    slot.begin(folder, [os.path.expanduser("~/") + x for x in repair.OWN])
+    repair.remember(folder)
+
+
+def open_agent(text, js, name):
+    from nexuscheck import slot
+    from .dispatch import say
+    own_screen()
+    try:
+        if not js:
+            return os.execvp("nexus-agent", ["nexus-agent", text])  # the turn goes with it
+        p = subprocess.Popen(["nexus-agent", text], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        sys.exit(name + ": nexus-agent is not installed")
+    slot.hand_over(p.pid)
+    say("handoff")
 
 
 def fix(a):
     """Open the active agent with the case; it does the work and asks first."""
     from .dispatch import fix_text
+    from nexuscheck import repair, slot
     n = rpc("dispatch_ai_prompt", case=a.case)["case"]
-    own_screen()
-    try:
-        os.execvp("nexus-agent", ["nexus-agent", fix_text(n)])
-    except OSError:
-        sys.exit("perfguard: nexus-agent is not installed")
+    turn("PERF_GUARD", n, own_part(n), a.json)
+    slot.begin(own_part(n), [os.path.expanduser("~/") + x for x in repair.OWN])
+    repair.remember(own_part(n))
+    open_agent(fix_text(n), a.json, "perfguard")
 
 
 def stop(a):
@@ -197,23 +265,79 @@ def fine(a):
     print("never pointed out as unused: " + (", ".join(names) or "nothing"))
 
 
+def check(a):
+    """Fixed rules, no AI: may the change stay?"""
+    from nexuscheck import cli, repair
+    return cli.report(repair.check(own_part(a.case)), "the change passes the checks")
+
+
+def describe(r):
+    """What an undo puts back, for the owner to read."""
+    verb = {"new": "remove", "removed": "bring back", "changed": "put back"}
+    return "\n".join([f"{verb[f['what']]} {f['path']}" for f in r["files"] if f["admin"] and not f["undone"]] + [f"package {n}: back to {was}" if was else f"package {n}: remove" for n, was, _ in r["packages"]])
+
+
+def undo(a):
+    from nexuscheck import repair, slot
+    from .dispatch import request
+    working = turn("PERF_GUARD", a.case, own_part(a.case), ours=True)
+    repair.finish(own_part(a.case))
+    r, bad = rpc("get_repair", case=a.case), 0
+    if r and r.get("admin"):  # your own settings need no password
+        own_screen()
+        bad = request("", ("perfguard", "approve", "--undo", str(a.case)), refuse=lambda c: None)
+        if bad == 125:
+            sys.exit("Nothing was undone.")
+        if bad == slot.BUSY:
+            toast("Something else is being changed right now. Nothing was undone. Try again in a minute.")
+            sys.exit(slot.BUSY)
+    back = repair.undo(own_part(a.case))
+    if working:
+        afresh(own_part(a.case))
+    else:
+        slot.release("PERF_GUARD", a.case)
+    for path, why in back:
+        print(path + ": " + (why or "put back"))
+    if any("/hypr/" in p for p, _ in back):
+        hyprctl("reload")
+    if not back and not (r and r.get("admin")):
+        return toast("There is nothing to undo.")
+    toast("Undone, but not everything. Ask your agent." if bad or any(w for _, w in back) else f"The repair of case {a.case} is undone.")
+
+
 def done(a):
+    from nexuscheck import repair, slot
+    if check(a):
+        sys.exit(f"Not closed: the change does not pass the checks. Correct it, or run `perfguard undo {a.case}`.")
     r = rpc("close_case", case=a.case, note=a.note)
+    repair.finish(own_part(a.case))
+    slot.release("PERF_GUARD", a.case)
     print(f"case {r['case']} is done and off the list")
 
 
 def run(a):
+    from nexuscheck import slot
     from .dispatch import request
+    if (s := slot.holder()) and s["who"] != "PERF_GUARD":
+        print(slot.words(s))
+        sys.exit(slot.BUSY)
     own_screen()
-    code = request(a.command)
+    # With a case its copies are kept, so that it can be undone later too.
+    code = request(a.command, *([("perfguard", "approve", "--case", str(s["case"]))] if s else []))
     time.sleep(0.6)  # the shell goes home when a window closes; then return to the agent
-    hyprctl("dispatch", "hl.dsp.focus({ window = 'class:^nexus-agent$' })")
+    to_agent()
     sys.exit(code)
 
 
 def approve(a):
+    import shlex
     from .dispatch import approve as window
-    sys.exit(window(a.command, a.result))
+    tool = ["/usr/bin/nexus-check", "as-root"]
+    if a.undo:
+        sys.exit(window(describe(rpc("get_repair", case=a.undo)), a.result, title="PERF_GUARD // UNDO A REPAIR", intro="This is put back as it was before the repair:", refuse=lambda c: None,
+                        real=shlex.join([*tool, "undo", f"p{a.undo}"])))
+    sys.exit(window(a.command, a.result, note="Fixed rules check the result and put the settings back if it breaks one.",
+                    real=shlex.join([*tool, "run", f"p{a.case}", a.command] if a.case else [*tool, "try", a.command])))
 
 
 def throttle(a):
@@ -277,12 +401,15 @@ def main():
         (("--all",), {"action": "store_true", "help": "with --list: finished cases too"}), (("--new",), {"action": "store_true"}))
     add("prompt", prompt, "print the AI fix prompt of a case", case, latest)
     add("dispatch", dispatch, "send a case's prompt to the AI model", case, latest)
-    add("fix", fix, "let the active agent fix a case", case, latest)
+    add("fix", fix, "let the active agent fix a case", case, latest, js)
     add("stop", stop, "close a program nobody uses", (("name",), {}))
     add("fine", fine, "do not point a program out as unused again", (("name",), {"nargs": "?", "default": ""}), (("--undo",), {"action": "store_true"}))
     add("done", done, "close a case that is solved", (("case",), {"type": int}), (("note",), {"nargs": "?", "default": "", "help": "what solved it"}))
+    must = (("case",), {"type": int})
+    add("check", lambda a: sys.exit(check(a)), "test the change of a case with fixed rules", must)
+    add("undo", undo, "put back what the repair of a case changed", must)
     add("run", run, "for agents: run a command as administrator once the owner allows it", (("command",), {}))
-    add("approve", approve, "the window `run` opens", (("result",), {}), (("command",), {}))
+    add("approve", approve, "the window `run` and `undo` open", (("--case",), {"type": int}), (("--undo",), {"type": int}), (("result",), {}), (("command",), {}))
     add("throttle", throttle, "give a program less processor time for 30 minutes", (("pid",), {"type": int}))
     add("unthrottle", lambda a: print("undone" if rpc("unthrottle_target", pid=a.pid) else "that one is not throttled"), "undo that", (("pid",), {"type": int}))
     add("brief", lambda a: print(rpc("get_brief_line")), "one line for the home screen")

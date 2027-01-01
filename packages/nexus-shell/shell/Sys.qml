@@ -5,6 +5,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import Quickshell.Services.UPower
 import Quickshell.Services.Pipewire
+import Quickshell.Bluetooth
 
 // Phone state and the commands that change it
 Singleton {
@@ -21,7 +22,6 @@ Singleton {
   property string wifiName: ""
   property string carrier: ""
   property string tech: ""
-  property int signal: 0
   property real brightness: 0.5
   property string toast: ""
   property var info: ({})
@@ -41,7 +41,17 @@ Singleton {
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/nexus"
   readonly property bool demo: Quickshell.env("NEXUS_TEST") === "1"
 
-  PwObjectTracker { objects: [root.sink] }
+  readonly property var source: Pipewire.defaultAudioSource
+  PwObjectTracker { objects: [root.sink, root.source] }
+  // Switches the shell can see for itself; nexus-state tells the rest.
+  function own() {
+    const on = x => x ? "on" : "off"
+    return { sound: on(!sink || !sink.audio || !sink.audio.muted), mic: on(!source || !source.audio || !source.audio.muted),
+             bluetooth: on(Bluetooth.defaultAdapter && Bluetooth.defaultAdapter.enabled), saver: on(PowerProfiles.profile === PowerProfile.PowerSaver) }
+  }
+  // A change shows at once, unless a switch is still waiting for what was asked of it.
+  readonly property var live: own()
+  onLiveChanged: { const now = Object.assign({}, live); for (const k in now) if (waiting[k]) now[k] = waiting[k].want; sw = Object.assign({}, sw, now) }
   function setVolume(v) { if (sink && sink.audio) sink.audio.volume = v }
   function setBrightness(v) {
     brightness = v
@@ -75,7 +85,7 @@ Singleton {
     else run(["fbcli", "-E", "message-new-instant"].concat(silent ? ["-P", "quiet"] : []))
   }
   function ask(text) { if (agentKnown && agent === "") needAgent(); else run(["nexus-agent", text]) }
-  function toggleVoice() { run(["voxtype", "record", "toggle"]) }
+  function toggleVoice() { run(["voxtype", "record", "toggle"]); voiceSoon.restart() }
   function home() { Hyprland.dispatch("hl.dsp.focus({ workspace = '1' })") }
   function launch(entry) {
     // Every app gets a workspace of its own; workspace 1 stays the home screen.
@@ -102,11 +112,13 @@ Singleton {
       onStreamFinished: if (text.trim() === "On" && !root.panelOn && root.panelTries < 4) { root.panelTries++; root.sendPanel(true); panelAgain.restart() }
     }
   }
-  function refresh() { if (!probe.running) probe.running = true }
+  function refresh() { voiceFile.reload(); if (probe.running) refreshSoon.restart(); else probe.running = true }
+  function networkChanged() { if (screenOn) refreshSoon.restart() }
 
   Timer { id: toastTimer; interval: 1800; onTriggered: root.toast = "" }
   Timer { id: refreshSoon; interval: 900; onTriggered: root.refresh() }
-  Timer { interval: 20000; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
+  // Once a minute; a change of the network, a switch or waking up asks at once.
+  Timer { interval: 60000; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
   Process {
     id: probe
     command: ["nexus-state"]
@@ -114,7 +126,7 @@ Singleton {
     onStarted: seen = {}
     onExited: {
       // A switch that was just tapped keeps its new state until it is reached.
-      const w = {}, got = Object.assign({}, seen)
+      const w = {}, got = Object.assign({}, seen, root.own())
       for (const k in root.waiting) if (got[k] !== root.waiting[k].want && Date.now() < root.waiting[k].until) { w[k] = root.waiting[k]; got[k] = w[k].want }
       root.waiting = w; root.sw = got
       if (Object.keys(w).length) refreshSoon.restart()
@@ -126,10 +138,8 @@ Singleton {
         if (k === "wifiName") root.wifiName = v
         else if (k === "carrier") root.carrier = v === "--" ? "" : v
         else if (k === "tech") root.tech = v.includes("5gnr") ? "5G" : v.includes("lte") ? "LTE" : v === "--" ? "" : v.toUpperCase()
-        else if (k === "signal") root.signal = parseInt(v) || 0
         else if (k === "temp") root.temp = Math.round((parseInt(v) || 0) / 1000)
         else if (k === "failed") root.failed = parseInt(v) || 0
-        else if (k === "voice") { root.voice = v; root.listening = /record|listen/i.test(v) }
         else if (k === "mem" || k === "up") root.info = Object.assign({}, root.info, { [k]: v })
         else if (k === "light" && v !== "") root.brightness = parseInt(v) / 100
       }
@@ -138,7 +148,17 @@ Singleton {
 
   // Things that rarely change
   Timer { interval: 3600000; running: true; repeat: true; triggeredOnStart: true; onTriggered: slow.running = true }
-  Timer { interval: 1000; running: root.listening && root.screenOn; repeat: true; onTriggered: root.refresh() }
+  // The voice program keeps its state in a file.
+  FileView {
+    id: voiceFile
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/voxtype/state"
+    watchChanges: true; printErrors: false
+    onFileChanged: reload()
+    onLoaded: { root.voice = text().trim(); root.listening = /record|listen/i.test(root.voice) }
+    onLoadFailed: { root.voice = ""; root.listening = false }
+  }
+  Timer { interval: 1000; running: root.screenOn && (root.listening || voiceSoon.running); repeat: true; onTriggered: voiceFile.reload() }
+  Timer { id: voiceSoon; interval: 5000 }
   Process {
     id: slow
     command: ["sh", "-c", `

@@ -7,9 +7,17 @@ pytest -q -p no:cacheprovider test
 # Load every screen for real, without a display, against the real daemon and a made-up phone.
 t=$(mktemp -d); trap 'kill $pid 2>/dev/null || :; rm -r "$t"' EXIT
 cp -r shell/quickshell/faultguard/. "$t/"; cp test/shot.qml "$t/shell.qml"; mkdir -p "${SHOTS:=$t/shots}"
-python3 test/demo.py "$t/s" ${CALM:+calm} & pid=$!
+mkdir "$t/d"; TMPDIR=$t/d python3 test/demo.py "$t/s" ${CALM:+calm} & pid=$!
 for _ in $(seq 80); do [ -S "$t/s" ] && break; sleep .1; done
 SHOTS=$SHOTS FAULTGUARD_SOCKET=$t/s XDG_RUNTIME_DIR=$t XDG_STATE_HOME=$t QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 30 qs -p "$t" >"$t/log" 2>&1 || :
 if ! grep -q "SHOTS DONE" "$t/log" || grep -E "ERROR|TypeError|ReferenceError|Unable to assign|Binding loop|\.qml:?[0-9]*\[" "$t/log"; then cat "$t/log"; echo "screens: FAILED"; exit 1; fi
 [ "$(ls "$SHOTS"/tab*.png | wc -l)" = 11 ]
+# The undo button, with a stand-in for the command.
+if [ -z "${CALM:-}" ]; then
+  mkdir "$t/bin"; printf '#!/bin/sh\n[ "$*" = "undo 12" ] && sleep 1 && sed -i "s/\\"done\\"/\\"undone\\"/" %s/d/*/home/.local/state/perfguard/repairs/case-012/repair.json\n' "$t" > "$t/bin/perfguard"; chmod +x "$t/bin/perfguard"
+  cp test/press.qml "$t/shell.qml"
+  PATH=$t/bin:$PATH FAULTGUARD_SOCKET=$t/s XDG_RUNTIME_DIR=$t XDG_STATE_HOME=$t QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 30 qs -p "$t" >"$t/log" 2>&1 || :
+  grep -q "PRESS DONE" "$t/log" || { cat "$t/log"; echo "undo button: FAILED"; exit 1; }
+  echo "undo button ok"
+fi
 echo "screens ok"

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 pkgname=nexus-faultguard
-pkgver=0.4.1
+pkgver=0.6.1
 pkgrel=1
 pkgdesc="FAULT_GUARD: crashes, failed services and broken packages on Nexus-OS"
 arch=(any)
 license=(MIT OFL-1.1)
-depends=('nexus-perfguard>=0.7.2' python quickshell hyprland systemd pacman wl-clipboard elfutils ttf-jetbrains-mono-nerd)
+depends=('nexus-perfguard>=0.10.0' 'nexus-check>=0.3.0' python quickshell hyprland systemd pacman wl-clipboard elfutils ttf-jetbrains-mono-nerd)
 optdepends=('nexus-shell: shows its alerts and opens the agent' 'sudo: repairs that need the administrator')
 options=(!strip !debug)
 

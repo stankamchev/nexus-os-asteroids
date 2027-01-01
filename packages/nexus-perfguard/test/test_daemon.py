@@ -229,3 +229,38 @@ def test_prepare_for_sleep_signals_drive_the_measurement(phone, tmp_path, monkey
     assert freed[1] == freed[0]  # the number was free again, so the sleep lock had been let go
     assert d.standby["ma"] == 200.0 and d.store().read(1)["rule"] == "standby"
     assert detect.standby_incident(d.standby)
+
+
+def test_a_quiet_phone_is_looked_at_less_but_trouble_is_seen_at_once(phone, tmp_path):
+    d = daemon(phone, tmp_path)
+    looks, sweep = [], d.procs.sweep
+    d.procs.sweep = lambda t, detail=0.0: (looks.append(t), sweep(t, detail))
+
+    def tick(t, cpu=0.5):
+        busy_phone(phone, round(t * 100) if cpu > 5 else 0, 0, 0)
+        phone.psi(cpu=cpu)
+        phone.soc(temp=34)
+        return d.measure(t)
+    for t in range(0, 121, 5):
+        assert tick(float(t)) == [] and d.interval(t) == 5.0
+    assert looks == [0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0]
+    tick(125.0)
+    assert d.stale
+    asyncio.run(d.answer("get_processes", {}))  # whoever asks gets fresh figures
+    assert len(looks) == 10 and not d.stale
+    tick(130.0, cpu=18.0)  # in between two looks
+    assert looks[-1] == 130.0 and d.interval(130.0) == 1.0
+    found = [i for t in range(131, 146) for i in tick(float(t), cpu=18.0)]
+    assert [(i["rule"], i["culprit"]["name"]) for i in found] == [("cpu", "brave")] and len(looks) == 26
+
+
+def test_a_rule_that_waits_for_minutes_needs_no_closer_look(phone, tmp_path):
+    """Right after the screen goes dark the drain is still that of a phone in use."""
+    d, t, found = daemon(phone, tmp_path), 0.0, []
+    phone.battery(ua=-600000)
+    while t <= 320:
+        phone.soc(temp=34, screen="Off")
+        found += [(t, i["rule"]) for i in d.measure(t)]
+        assert d.interval(t) == 5.0 or t >= 300
+        t += d.interval(t)
+    assert found == [(300.0, "score")]

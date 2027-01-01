@@ -12,6 +12,8 @@ def build(c, task=True):
         out.append("- It happened inside the Waydroid container (Android), not in Arch Linux. Arch packages and libraries have nothing to do with it.")
     if c["unit"] and not c["android"]:
         out.append(f"- Unit: {c['unit']}" + (" (of the owner's session)" if c["user"] else ""))
+    if c.get("after"):
+        out.append("- That may be chance. The repair can be undone with one tap.")
     if c["frame"]:
         out.append(f"- Most telling place in the trace: {c['frame']}")
     if c["earlier"]:

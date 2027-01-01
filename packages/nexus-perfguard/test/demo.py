@@ -3,6 +3,7 @@
 usage: demo.py SOCKET [calm]"""
 import asyncio
 import math
+import os
 import pathlib
 import sys
 import tempfile
@@ -71,7 +72,13 @@ async def main(path, calm):
             d.smooth.last = {"app": "brave", "fps": 54, "lost": 38, "time": 0}
             d.rough.append({"app": "brave", "key": "brave", "fps": 54, "lost": 38, "holes": 9, "seconds": 11, "longest_ms": 240, "cause": "cpu",
                             "why": "the processor has too much to do", "busiest": "brave"})
-            await d.file(d.stutters(t0 + 40)[0], None, tell=False)
+            inc = d.stutters(t0 + 40)[0]
+            inc["after"] = {"who": "FAULT_GUARD", "case": 12, "ago": 150, "text": "It began 2 minutes after the repair of FAULT_GUARD case 12. Undo that repair?"}
+            await d.file(inc, None, tell=False)
+
+            def undoable(r):  # the stand-in for the undo command in test/all leaves this file
+                return {**r, "after": {**r["after"], "undone": os.path.exists(path + ".undone")}} if r.get("after") else r
+            d.undoable = undoable
 
         async def world():
             while True:

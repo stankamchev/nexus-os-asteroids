@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import time
 
 from . import __version__, prompt
@@ -41,7 +42,7 @@ def build(number, inc, state, processes, logs, redactor, standby=None):
         "case": number, "version": __version__, "time": time.strftime("%Y-%m-%d %H:%M:%S %z"), "kind": inc["kind"], "rule": inc["rule"],
         "title": inc["title"], "value": inc["value"], "limit": inc["limit"], "unit": inc["unit"], "sustained_s": inc["sustained_s"],
         "profile": state["profile"], "score": state["score"], "battery": {k: v for k, v in state["battery"].items() if k != "rolling"},
-        "culprit": inc["culprit"], "processes": processes, "standby": standby, "scroll": inc.get("scroll"), "seismograph": state["ring"], "logs": logs[-30:],
+        "culprit": inc["culprit"], "processes": processes, "standby": standby, "scroll": inc.get("scroll"), "after": inc.get("after"), "seismograph": state["ring"], "logs": logs[-30:],
     })
     r["prompt"] = prompt.build(r)
     return r
@@ -52,7 +53,7 @@ def markdown(r):
     out = [f"# CASE #{r['case']:03d} // {r['kind']}", "", f"**{r['title']}**", "",
            f"- Time: {r['time']}", f"- Measured: {r['value']} {r['unit']} (limit {r['limit']}), held for {r['sustained_s']} s",
            f"- Workload: {r['profile']}", f"- Score: {r['score']['score']} / 100 (drift {r['score']['drift']}%)",
-           f"- Suspect: {c['name']} // {c['unit']} // PID {c['pid']}", "", "## Ideal and live", "", "| Figure | Ideal | Live | |", "|---|---|---|---|"]
+           f"- Suspect: {c['name']} // {c['unit']} // PID {c['pid']}", *([f"- {r['after']['text']}"] if r.get("after") else []), "", "## Ideal and live", "", "| Figure | Ideal | Live | |", "|---|---|---|---|"]
     out += ["| " + " | ".join(x) + " |" for x in prompt.diff_rows(r["score"])]
     if r["standby"]:
         s = r["standby"]
@@ -100,6 +101,7 @@ class Store:
             with acting_as(self.uid, self.gid), contextlib.suppress(OSError):
                 os.unlink(f"{self.dir}/report-{n:03d}.json")
                 os.unlink(f"{self.dir}/report-{n:03d}.md")
+                shutil.rmtree(f"{os.path.dirname(self.dir)}/repairs/case-{n:03d}", ignore_errors=True)
                 os.unlink(f"{self.dir}/done-{n:03d}.json")
         return base + ".json"
 

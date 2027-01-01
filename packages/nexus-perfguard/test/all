@@ -13,4 +13,14 @@ for _ in $(seq 50); do [ -S "$t/s" ] && break; sleep .1; done
 SHOTS=$SHOTS PERFGUARD_SOCKET=$t/s XDG_RUNTIME_DIR=$t XDG_STATE_HOME=$t QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 30 qs -p "$t" >"$t/log" 2>&1 || :
 if ! grep -q "SHOTS DONE" "$t/log" || grep -E "ERROR|TypeError|ReferenceError|Unable to assign|Binding loop|\.qml:?[0-9]*\[" "$t/log"; then cat "$t/log"; echo "screens: FAILED"; exit 1; fi
 [ "$(ls "$SHOTS"/tab*.png | wc -l)" = 7 ]
+# The undo button, with a stand-in for the command.
+if [ -z "${CALM:-}" ]; then
+  mkdir "$t/bin"; printf '#!/bin/sh\n[ "$*" = "undo 12" ] && sleep 1 && touch "%s"\n' "$t/s.undone" > "$t/bin/faultguard"; chmod +x "$t/bin/faultguard"
+  kill $pid; wait $pid 2>/dev/null || :; rm -f "$t/s"; python3 test/demo.py "$t/s" & pid=$!
+  for _ in $(seq 50); do [ -S "$t/s" ] && break; sleep .1; done
+  cp test/press.qml "$t/shell.qml"
+  PATH=$t/bin:$PATH PERFGUARD_SOCKET=$t/s XDG_RUNTIME_DIR=$t XDG_STATE_HOME=$t QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 30 qs -p "$t" >"$t/log" 2>&1 || :
+  grep -q "PRESS DONE" "$t/log" || { cat "$t/log"; echo "undo button: FAILED"; exit 1; }
+  echo "undo button ok"
+fi
 echo "screens ok"

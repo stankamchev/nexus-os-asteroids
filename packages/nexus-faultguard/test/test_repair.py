@@ -1,108 +1,17 @@
 import asyncio
 import json
 import os
+import subprocess
 
 import pytest
 import records as r
-from faultguard import cli, dispatch, repair
+from faultguard import cli, dispatch
+from nexuscheck import repair
 from test_daemon import d, go  # noqa: F401
 
 
-@pytest.fixture
-def box(tmp_path):
-    (tmp_path / "set/hypr").mkdir(parents=True)
-    (tmp_path / "set/hypr/a.lua").write_text("one\ntwo\n")
-    (tmp_path / "set/hypr/b.lua").write_text("b\n")
-    (tmp_path / "set/gone").write_text("gone\n")
-    os.symlink("a.lua", tmp_path / "set/hypr/link")
-    return tmp_path
-
-
-def start(box):
-    repair.keep(str(box / "copy"), [str(box / "set")])
-    (box / "set/hypr/a.lua").write_text("one\nTWO\n")
-    (box / "set/new").write_text("new\n")
-    (box / "set/gone").unlink()
-    (box / "set/hypr/link").unlink()
-    os.symlink("b.lua", box / "set/hypr/link")
-
-
-def test_only_changes_are_kept_and_undone(box):
-    start(box)
-    m = repair.finish(str(box / "copy"))
-    assert [os.path.relpath(f["path"], box / "set") for f in m["files"]] == ["gone", "hypr/a.lua", "hypr/link", "new"]
-    assert "-two" in m["files"][1]["diff"] and "+TWO" in m["files"][1]["diff"]
-    assert not (box / "copy/before" / str(box / "set/hypr/b.lua")[1:]).exists()
-    os.chmod(box / "set/hypr/b.lua", 0o600)  # somebody else's work
-    assert all(why == "" for _, why in repair.undo(str(box / "copy")))
-    assert (box / "set/hypr/a.lua").read_text() == "one\ntwo\n" and (box / "set/gone").read_text() == "gone\n"
-    assert not (box / "set/new").exists() and os.readlink(box / "set/hypr/link") == "a.lua"
-    assert repair.undo(str(box / "copy")) == []  # once is enough
-
-
-def test_later_work_is_not_overwritten(box):
-    start(box)
-    repair.finish(str(box / "copy"))
-    (box / "set/hypr/a.lua").write_text("the owner's own later change\n")
-    out = dict(repair.undo(str(box / "copy")))
-    assert "changed again" in out[str(box / "set/hypr/a.lua")] and (box / "set/hypr/a.lua").read_text().startswith("the owner")
-
-
-def test_undo_in_the_middle(box):
-    start(box)
-    repair.undo(str(box / "copy"))
-    assert (box / "set/hypr/a.lua").read_text() == "one\ntwo\n"
-
-
-def test_keep_more_later(box):
-    repair.keep(str(box / "copy"), [str(box / "set/hypr")])
-    repair.keep(str(box / "copy"), [str(box / "set/gone"), str(box / "set/notyet")])
-    (box / "set/notyet").write_text("x")
-    repair.undo(str(box / "copy"))
-    assert not (box / "set/notyet").exists()
-
-
-def test_private_files_show_no_lines(box):
-    os.chmod(box / "set/hypr/a.lua", 0o600)
-    start(box)
-    assert repair.finish(str(box / "copy"))["files"][1]["diff"] == []
-
-
-def test_administrator_part(box, monkeypatch, capfd):
-    monkeypatch.setattr(os, "umask", lambda m: 0)
-    real, asked = repair.subprocess.call, []
-    monkeypatch.setattr(repair.subprocess, "call", lambda c, **k: asked.append(c) or 0 if c[0] == "systemctl" else real(c, **k))
-    have = {"a": "1-1", "b": "1-1", "c": "1-1"}
-    monkeypatch.setattr(repair, "ROOT", str(box / "root"))
-    monkeypatch.setattr(repair, "SYSTEM", [str(box / "set")])
-    monkeypatch.setattr(repair, "packages", lambda: dict(have))
-    assert repair.as_root(["run", "3", f"echo x > {box}/set/hypr/b.lua; exit 4"]) == 4
-    assert repair.as_root(["run", "3", "true"]) == 0
-    assert len(repair.steps(3, str(box / "root"))) == 1  # a step without changes leaves nothing
-    assert repair.as_root(["run", "3", "echo ran", "/tmp/anything"]) == 126 and "ran\n" not in capfd.readouterr().out
-    assert repair.as_root(["run", "3", f"echo y > {box}/set/hypr/b.lua"]) == 0 and len(repair.steps(3)) == 2  # within the same second
-    assert repair.as_root(["undo", "3"]) == 0 and (box / "set/hypr/b.lua").read_text() == "b\n"
-
-
-def test_packages_go_back(tmp_path):
-    (tmp_path / "a-1-1-any.pkg.tar.xz").touch(), (tmp_path / "a-1-1-any.pkg.tar.xz.sig").touch()
-    assert repair.old_package("a", "1-1", [str(tmp_path)]).endswith("a-1-1-any.pkg.tar.xz")
-    assert repair.old_package("a", "1", [str(tmp_path)]) is None
-    calls = []
-    here = {"new": "1-1", "z": "3-1"}
-    bad = repair.put_back_packages([["new", None, "1-1"], ["z", "1-1", "2-1"], ["lost", "1-1", None]], lambda c: calls.append(c) or 0, lambda: here)
-    assert calls == [["pacman", "-R", "--noconfirm", "new"]]
-    assert "changed again" in bad[0][1] and "no longer on the phone" in bad[1][1]
-
-
-def test_where_root_may_write():
-    assert repair.trusted("/etc/hostname") and repair.trusted("/usr/lib/new-file")
-    for p in ("/tmp/x", "/home", "/proc/sys/x", "/boot/x", "/", "etc", "/etc/../tmp/x", "/no/such/folder/x"):
-        assert not (repair.trusted(p) and p != "/home"), p
-
-
 @pytest.mark.parametrize("cmd", ["pacman -Syu", "pacman --noconfirm -Sy foo", "pacman -Su", "nexus-update", "yay -Syu", "systemctl reboot", "fastboot flash boot x",
-                                 "dd if=a of=/dev/sda", "rm -r /var/lib/faultguard", "rmtfs -P"])
+                                 "dd if=a of=/dev/sda", "rm -r /var/lib/faultguard", "rmtfs -P", "sed -i s/a/b/ /usr/lib/nexus-check/nexuscheck/rules.py", "nexus-check as-root try x"])
 def test_never(cmd):
     assert dispatch.forbidden(cmd)
 
@@ -150,9 +59,101 @@ def test_nothing_changed_is_no_repair(d, tmp_path):  # noqa: F811
     assert d.cases.all[1]["repair"] is None
 
 
+def test_a_repair_that_breaks_a_rule_does_not_close(tmp_path, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(cli, "rpc", lambda m, **k: asked.append(m) or {"case": 3})
+    monkeypatch.setattr(repair.phone, "look", lambda: {"always": {"sleep": None}, "before": {}, "failed": []})
+    f = tmp_path / ".config/hypr/a.lua"
+    f.parent.mkdir(parents=True)
+    f.write_text("x = 1\n")
+    repair.keep(cli.own_part(3), [str(f.parent)])
+    f.write_text("x = {\n")
+    a = type("A", (), {"case": 3, "note": "x"})
+    with pytest.raises(SystemExit) as e:
+        cli.done(a)
+    assert "does not pass" in str(e.value) and not asked and "a.lua" in capsys.readouterr().out
+    f.write_text("x = 2\n")
+    cli.done(a)
+    assert asked == ["close_case"]
+
+
+@pytest.fixture
+def window():
+    p = subprocess.Popen(["sleep", "60"])
+    yield p
+    p.kill(), p.wait()
+
+
+def test_one_repair_at_a_time(tmp_path, monkeypatch, capsys, window):
+    from nexuscheck import slot
+    from perfguard import cli as perf
+    calls, ran, told = [], [], []
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "rpc", lambda m, **k: calls.append((m, k)) or {"case": k["case"], "status": "OPEN", "prompt": "x", "state": "done", "files": [1], "packages": [], "admin": True})
+    for m in (cli, perf):
+        monkeypatch.setattr(m, "hyprctl", lambda *a: "")
+        monkeypatch.setattr(m, "own_screen", lambda: None)
+        monkeypatch.setattr(m, "toast", told.append)
+    monkeypatch.setattr(dispatch, "online", lambda: True)
+    monkeypatch.setattr(repair, "remember", lambda f: None)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    code = [0]
+    monkeypatch.setattr(dispatch.shared, "request", lambda c, *a: ran.append(c) or code[0])
+    real = subprocess.Popen
+    monkeypatch.setattr(perf.subprocess, "Popen", lambda a, **k: window if a[0] == "nexus-agent" else real(a, **k))
+    A = lambda case, **k: type("A", (), {"case": case, "json": True, "new": True, "note": "", "command": "true", "keep": [], **k})
+
+    def refused(f, a):
+        with pytest.raises(SystemExit) as e:
+            f(a)
+        return e.value.code
+    slot.take("PERF_GUARD", 7, "x"), slot.hand_over(window.pid)
+    assert [refused(f, A(3)) for f in (cli.fix, cli.undo, cli.run)] == [75, 75, 75]
+    assert not any(m == "repair_changed" for m, _ in calls) and not ran and not os.path.exists(cli.own_part(3))
+    out = capsys.readouterr().out.splitlines()
+    assert json.loads(out[0])["event"] == "busy" and "PERF_GUARD" in out[0] and "PERF_GUARD" in told[0] and "PERF_GUARD" in out[-1]
+
+    slot.release("PERF_GUARD", 7)
+    left = cli.own_part(2)  # an earlier agent was closed in the middle
+    repair.keep(left, [str(tmp_path / "nothing")])
+    monkeypatch.setattr(perf.subprocess, "run", lambda a, **k: calls.append(tuple(a)))
+    cli.fix(A(3))
+    assert ("faultguard", "sync", "2") in calls and repair.read(left)["state"] == "done"
+    assert slot.holder()["pid"] == window.pid and ("repair_changed", {"case": 3, "running": True}) in calls
+    assert refused(cli.run, A(3)) == 0 and ran == ["true"] and repair.read(cli.own_part(3))["commands"] == ["true"]
+    code[0], calls[:] = 75, []
+    assert refused(cli.run, A(3)) == 75 and repair.read(cli.own_part(3))["commands"] == ["true"] and calls[-1][1]["command"] is None  # it did not run
+    f = tmp_path / ".config/hypr/a.lua"
+    f.parent.mkdir(parents=True)
+    f.write_text("x = 1\n")
+    assert refused(cli.undo, A(3)) == 75 and f.exists() and "Nothing was undone" in told[-1] and repair.read(cli.own_part(3))["state"] != "undone"
+    slot.take("FAULT_GUARD", 3, "x")
+    monkeypatch.setattr(cli, "check", lambda a: 0)
+    cli.done(A(3))
+    assert slot.holder() is None
+
+
+def test_administrator_commands_go_through_the_checks(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(dispatch.shared, "approve", lambda *a, **k: seen.update(k) or 0)
+    with pytest.raises(SystemExit):
+        cli.approve(type("A", (), {"case": 3, "command": "echo a b", "result": "r", "keep": ["/opt/x"]}))
+    assert seen["real"] == "/usr/bin/nexus-check as-root run 3 'echo a b' /opt/x"
+
+
+def test_notes_join_the_question(tmp_path, monkeypatch):
+    from perfguard.prompt import TASK
+    (tmp_path / "n/x").mkdir(parents=True)
+    (tmp_path / "n/x/SKILL.md").write_text("# X\n\n## Cameras\n\n- bind wl28681 again\n" + "- filler about nothing much\n" * 40)
+    monkeypatch.setenv("NEXUS_NOTES", str(tmp_path / "n"))
+    monkeypatch.setattr(cli, "rpc", lambda m, **k: {"title": "wireplumber failed", "name": "wireplumber", "unit": "", "frame": "", "text": [], "log": ["no cameras: wl28681"]})
+    t = cli.with_notes(3, "facts\n\n" + TASK)
+    assert "bind wl28681" in t and t.endswith(TASK) and "bind wl28681" in cli.with_notes(3, "facts only")
+
+
 def test_text_for_the_agent():
     t = dispatch.fix_text(7)
-    assert "{" not in t and "faultguard run 7" in t and "wait for my yes" in t
+    assert "{" not in t and "faultguard run 7" in t and "faultguard check 7" in t and "75" in t and "nexus-notes" in t and "wait for my yes" in t
 
 
 def test_fix_offline_starts_nothing(monkeypatch, capsys):

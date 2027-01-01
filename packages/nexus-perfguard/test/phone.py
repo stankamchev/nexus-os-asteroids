@@ -2,7 +2,7 @@
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent.parent), str(pathlib.Path(__file__).resolve().parent.parent.parent / "nexus-check"), "/usr/lib/nexus-check"]
 from perfguard import redact  # noqa: E402
 from perfguard.fs import Fs  # noqa: E402
 

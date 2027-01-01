@@ -7,12 +7,13 @@ PanelWindow {
   id: root
   property bool open: false
   property var notes: []
+  property var arrived: ({}) // notification number -> when it came
   property var time
   property real pull: 0
   property int page: pages.currentIndex
   readonly property bool wide: width > height
   readonly property int columns: wide ? 6 : 3
-  readonly property int rows: wide ? 2 : 4
+  readonly property int rows: wide ? 2 : 3
   readonly property int perPage: columns * rows
   signal detail(string page)
   signal agent()
@@ -20,6 +21,13 @@ PanelWindow {
   signal lock()
   function dragTo(p) { slide.stop(); pull = Math.max(0, Math.min(1, p)) }
   function settle(o) { if (open === o) { slide.to = o ? 1 : 0; slide.restart() } else open = o }
+  function ago(at) {
+    const min = open && time ? Math.max(0, Math.floor((Date.now() - at) / 60000)) : 0 // open and time: asked again when they change
+    if (!at || min < 1) return "now"
+    if (min < 60) return min + " min ago"
+    if (min < 1440) return Math.floor(min / 60) + " h ago"
+    return min < 2880 ? "1 day ago" : Math.floor(min / 1440) + " days ago"
+  }
   function showPage(i) { pages.currentIndex = i }
   onOpenChanged: { slide.to = open ? 1 : 0; slide.restart(); if (open) Sys.refresh(); else pages.currentIndex = 0 }
   NumberAnimation { id: slide; target: root; property: "pull"; duration: 190; easing.type: Easing.OutCubic }
@@ -145,11 +153,13 @@ PanelWindow {
         delegate: Swipe {
           id: note
           required property var modelData
-          width: ListView.view.width; height: 60
+          width: ListView.view.width; height: words.y + words.height + 11
           onGone: modelData.dismiss()
-          Rectangle { y: 27; width: 8; height: 8; radius: 4; color: Theme.amber }
-          Label { x: 24; width: parent.width - 24; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.Wrap; maximumLineCount: 2; textFormat: Text.PlainText
-            text: "[" + (note.modelData.appName || "SYS").toUpperCase() + "] " + note.modelData.summary + (note.modelData.body ? " \u2014 " + note.modelData.body : "") }
+          Rectangle { y: 14; width: 8; height: 8; radius: 4; color: Theme.amber }
+          Label { x: 24; y: 9; width: when.x - 34; elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12; color: Theme.amber; text: (note.modelData.appName || "SYS").toUpperCase() }
+          Label { id: when; anchors.right: parent.right; y: 9; font.pixelSize: 12; opacity: 0.7; text: root.ago(root.arrived[note.modelData.id]) }
+          Label { id: words; x: 24; y: 28; width: parent.width - 24; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText
+            text: note.modelData.summary + (note.modelData.body ? " \u2014 " + note.modelData.body : "") }
           Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#44907040" }
           MouseArea { anchors.fill: parent; onClicked: { const a = note.modelData.actions.find(x => x.identifier === "default"); if (a) { root.open = false; a.invoke() } else note.modelData.dismiss() } }
         }

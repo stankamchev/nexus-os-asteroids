@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 pkgname=nexus-perfguard
-pkgver=0.8.1
+pkgver=0.10.1
 pkgrel=1
 pkgdesc="PERF_GUARD: performance, battery and process forensics for Nexus-OS"
 arch=(any)
 license=(MIT OFL-1.1)
-depends=(python quickshell hyprland systemd wl-clipboard foot ttf-jetbrains-mono-nerd)
+depends=('nexus-check>=0.3.0' python quickshell hyprland systemd wl-clipboard foot ttf-jetbrains-mono-nerd)
 optdepends=('python-anthropic: send prompts straight to the Claude API'
             'nexus-shell: shows its summary on the home screen')
 options=(!strip !debug)

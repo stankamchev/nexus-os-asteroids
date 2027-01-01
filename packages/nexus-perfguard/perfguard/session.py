@@ -30,6 +30,7 @@ class Session:
         self.uid, self.gid, self.home = uid, gid, home
         self.run = f"/run/user/{uid}"
         self.bus, self.shown, self.connecting = None, {}, asyncio.Lock()
+        self.undo = {}  # case -> the command that undoes the repair it may come from
 
     # Hyprland ----------------------------------------------------------------
     def _socket(self):
@@ -78,7 +79,10 @@ class Session:
 
     # Notifications -----------------------------------------------------------
     def _signal(self, member, body):
-        if member == "ActionInvoked" and body[0] in self.shown:
+        if member == "ActionInvoked" and body[0] in self.shown and body[1] == "undo":
+            if command := self.undo.get(self.shown[body[0]]):
+                asyncio.get_running_loop().create_task(self.hyprland(f"dispatch hl.dsp.exec_cmd('{command}')"))
+        elif member == "ActionInvoked" and body[0] in self.shown:
             asyncio.get_running_loop().create_task(self.open(self.shown[body[0]]))
         elif member == "NotificationClosed" and body:
             self.shown.pop(body[0], None)
@@ -101,7 +105,7 @@ class Session:
                 self.bus = bus
         hints = {"urgency": ("y", 0 if urgent is None else 2 if urgent else 1), "suppress-sound": ("b", not urgent), "desktop-entry": ("s", "perfguard"), "x-perfguard-case": ("i", case)}
         r = await self.bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
-                                "susssasa{sv}i", ("PERF_GUARD", replaces, "nexus-perfguard", title, text, ["default", "Open dossier"], hints, 0))
+                                "susssasa{sv}i", ("PERF_GUARD", replaces, "nexus-perfguard", title, text, ["default", "Open dossier", *(("undo", "UNDO THE REPAIR") if case in self.undo and urgent is not None else ())], hints, 0))
         self.shown[r[0]] = case
 
     async def dismiss(self, case):

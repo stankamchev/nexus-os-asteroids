@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Fake imsd, ModemManager and call audio on the session bus.
-Commands on stdin: ims-in NUMBER | ims-out NUMBER | ims-end | mm-in NUMBER | mm-end | answered
+Commands on stdin: ims-in NUMBER | ims-out NUMBER | ims-end | mm-in NUMBER | mm-end | answered | changed INTERFACE PROPERTY
 Every request it gets is printed."""
 import os
 
@@ -118,9 +118,16 @@ class Audio(dbus.service.Object):
     def MuteMic(self, on): say("audio mute", int(on)); return True
 
 
-names = [dbus.service.BusName(n, bus) for n in (IMS, MM, AUDIO)]
+class Network(dbus.service.Object):
+    @dbus.service.signal(PROPS, "sa{sv}as")
+    def PropertiesChanged(self, iface, changed, gone): pass
+
+
+NM = "org.freedesktop.NetworkManager"
+names = [dbus.service.BusName(n, bus) for n in (IMS, MM, AUDIO, NM)]
 ims, modem = Ims(bus, "/net/catcrafts/IMS1"), Modem(bus, "/org/freedesktop/ModemManager1/Modem/0")
 manager, audio = Manager(bus, "/org/freedesktop/ModemManager1"), Audio(bus, "/org/mobian_project/CallAudio")
+network, modem_state = Network(bus, "/org/freedesktop/NetworkManager"), Network(bus, "/org/freedesktop/ModemManager1/Modem/1")
 loop = GLib.MainLoop()
 
 
@@ -143,6 +150,7 @@ def command(w):
         Ims.n += 1
         modem.call = MMCall(f"/org/freedesktop/ModemManager1/Call/{Ims.n}", w[1]); modem.CallAdded(modem.call.path)
     elif w[0] == "mm-end": modem.call.Hangup()
+    elif w[0] == "changed": (network if w[1].startswith(NM) else modem_state).PropertiesChanged(w[1], {w[2]: dbus.UInt32(2)}, [])
 
 
 GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, readable)

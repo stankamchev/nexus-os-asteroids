@@ -46,7 +46,10 @@ def build(r):
     top = r["processes"][0] if r["processes"] else {}
     out = [CONTEXT, "", f"INCIDENT: {r['kind']} // {r['title']}",
            f"- {r['rule']}: {_num(r['value'])} {r['unit']}, limit {_num(r['limit'])}, held for {r['sustained_s']} s",
-           f"- Workload: {r['profile']}. Baseline score {r['score']['score']}/100 (drift {r['score']['drift']}%)", "", "IDEAL -> LIVE"]
+           f"- Workload: {r['profile']}. Baseline score {r['score']['score']}/100 (drift {r['score']['drift']}%)"]
+    if r.get("after"):
+        out.append(f"- {r['after']['text']} That may be chance. The repair can be undone with one tap.")
+    out += ["", "IDEAL -> LIVE"]
     out += [f"- {l}: {i} -> {v} ({s})" for l, i, v, s in diff_rows(r["score"])]
     b = r["battery"]
     if b.get("discharging"):

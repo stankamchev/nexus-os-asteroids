@@ -1,0 +1,10 @@
+# Applied by "systemctl preset". Read before systemd's own list (90).
+# Printing starts when something prints. Stopping cups.service by hand also stops
+# the socket (PartOf), so start cups.socket again afterwards.
+enable cups.socket
+disable cups.service
+disable cups.path
+# Movable home folders: Nexus has none.
+disable systemd-homed.service
+disable systemd-homed-activate.service
+# systemd-networkd stays: it runs the USB link to a computer.

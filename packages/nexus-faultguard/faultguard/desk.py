@@ -54,7 +54,7 @@ class Desk(Session):
         bus = await self.connect()
         hints = {"urgency": ("y", 0 if urgent is None else 2 if urgent else 1), "suppress-sound": ("b", not urgent), "desktop-entry": ("s", "nexus-faultguard"), "x-faultguard-case": ("i", case)}
         r = await bus.call(NOTE, "/org/freedesktop/Notifications", NOTE, "Notify", "susssasa{sv}i",
-                           ("FAULT_GUARD", replaces, "nexus-faultguard", title, text, ["default", "Open the case", *(() if urgent is None else ("fix", "FIX IT FOR ME"))], hints, 0))
+                           ("FAULT_GUARD", replaces, "nexus-faultguard", title, text, ["default", "Open the case", *(() if urgent is None else ("fix", "FIX IT FOR ME")), *(("undo", "UNDO THE REPAIR") if case in self.undo and urgent is not None else ())], hints, 0))
         self.shown[r[0]] = case
 
     async def over(self, case, title, text):

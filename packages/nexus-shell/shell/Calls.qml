@@ -32,6 +32,7 @@ Singleton {
     stdout: SplitParser {
       onRead: line => {
         let s; try { s = JSON.parse(line) } catch (e) { return }
+        if (s.network) return Sys.networkChanged()
         const before = root.ringing ? root.ringing.id : ""
         root.muted = s.muted; root.speaker = s.speaker; root.near = s.near; root.calls = s.calls
         if (!s.calls.length) root.hidden = false

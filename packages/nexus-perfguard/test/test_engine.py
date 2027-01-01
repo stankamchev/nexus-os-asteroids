@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import socket
+import subprocess
 import sys
 import threading
 
@@ -254,8 +255,9 @@ def test_an_agent_gets_root_only_with_the_password(tmp_path, monkeypatch, capfd)
     fake(b, "sudo", f"""#!/bin/bash
 [ "$1" = -k ] && exit; [ "$1" = -n ] && exit 1
 [ -e {tmp_path}/ok ] || {{ echo "sudo: 3 incorrect password attempts" >&2; exit 1; }}
-shift 2; exec "$@"
+shift 2; exec "${{@//\\/usr\\/bin\\/nexus-check/{b}/nexus-check}}"
 """)
+    fake(b, "nexus-check", f'#!/bin/bash\n[ "$1 $2" = "as-root try" ] && touch {tmp_path}/tested && exec bash -c "$3"\n')
     fake(b, "foot", '#!/bin/bash\nwhile [ "$1" != perfguard ]; do shift; done; exec "$@"\n')
     fake(b, "perfguard", f"#!/bin/bash\nexec {sys.executable} -c 'import sys; sys.path.insert(0, \"{ROOT}\"); from perfguard.cli import main; main()' \"$@\" >/dev/null\n")
     monkeypatch.setenv("PATH", f"{b}:{os.environ['PATH']}")
@@ -264,12 +266,128 @@ shift 2; exec "$@"
     assert dispatch.request(f"touch {f}; echo hello; exit 3") == 125 and not f.exists()
     assert "did not allow" in capfd.readouterr().out
     (tmp_path / "ok").touch()
-    assert dispatch.request(f"touch {f}; echo hello; exit 3") == 3 and f.exists()
+    assert dispatch.request(f"touch {f}; echo hello; exit 3") == 3 and f.exists() and (tmp_path / "tested").exists()  # never past the checks
     assert capfd.readouterr().out == "hello\n"
+
+
+def test_a_window_closed_halfway_is_not_a_no(tmp_path, monkeypatch, capfd):
+    b = tmp_path / "bin"
+    b.mkdir()
+    fake(b, "sudo", '#!/bin/bash\n[ "$1" = -k ] && exit; [ "$1" = -n ] && exit 1\necho "${@: -1}"; sleep .3; kill -9 $PPID\n')
+    fake(b, "foot", '#!/bin/bash\nwhile [ "$1" != perfguard ]; do shift; done; "$@"\n')
+    fake(b, "perfguard", f"#!/bin/bash\nexec {sys.executable} -c 'import sys; sys.path[:0] = [\"{ROOT}\", \"{ROOT.parent}/nexus-check\"]; from perfguard.cli import main; main()' \"$@\" >/dev/null\n")
+    monkeypatch.setenv("PATH", f"{b}:{os.environ['PATH']}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert dispatch.request("true") == 65
+    out = capfd.readouterr().out
+    assert "being put back" in out and "did not allow" not in out
 
 
 def test_a_command_cannot_hide_itself():
     assert dispatch.visible("rm x\x1b[2K\recho hi\n") == "rm x\\x1b[2K\\recho hi\n"
+
+
+def test_own_settings_are_tested_before_a_case_may_close(tmp_path, monkeypatch, capsys):
+    from nexuscheck import repair
+    from perfguard import cli
+    asked = []
+    monkeypatch.setattr(cli, "rpc", lambda m, **k: asked.append(m) or {"case": 7, "prompt": "x"})
+    monkeypatch.setattr(cli, "own_screen", lambda: None)
+    monkeypatch.setattr(cli, "hyprctl", lambda *a: "")
+    monkeypatch.setattr(cli.os, "execvp", lambda *a: None)
+    monkeypatch.setattr(repair, "remember", lambda f: None)
+    monkeypatch.setattr(repair.phone, "look", lambda: {"always": {"sleep": None}, "before": {}, "failed": []})
+    f = tmp_path / ".config/hypr/a.lua"
+    f.parent.mkdir(parents=True)
+    f.write_text("x = 1\n")
+    a = type("A", (), {"case": 7, "note": "Changed a.", "json": False})
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    cli.fix(a)
+    f.write_text("x = {\n")
+    with pytest.raises(SystemExit) as e:
+        cli.done(a)
+    assert "does not pass" in str(e.value) and "close_case" not in asked and "a.lua" in capsys.readouterr().out
+    cli.undo(a)
+    assert f.read_text() == "x = 1\n" and "put back" in capsys.readouterr().out
+    f.write_text("x = {{\n")  # the same agent goes on: its second try is tested as well
+    with pytest.raises(SystemExit):
+        cli.done(a)
+    f.write_text("x = 2\n")
+    cli.done(a)
+    assert asked[-1] == "close_case" and repair.read(cli.own_part(7))["state"] == "done"
+
+
+@pytest.fixture
+def window():
+    p = subprocess.Popen(["sleep", "60"])
+    yield p
+    p.kill(), p.wait()
+
+
+def test_one_repair_at_a_time(tmp_path, monkeypatch, capsys, window):
+    from nexuscheck import repair, slot
+    from perfguard import cli
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "rpc", lambda m, **k: {"case": k["case"], "prompt": "x"})
+    monkeypatch.setattr(cli, "own_screen", lambda: None)
+    hypr, told, started = [], [], []
+    monkeypatch.setattr(cli, "hyprctl", lambda *a: hypr.append(a) or "")
+    monkeypatch.setattr(cli, "toast", told.append)
+    monkeypatch.setattr(repair, "remember", lambda f: None)
+    monkeypatch.setattr(dispatch, "request", lambda c, *by: started.extend([*by, c]) or 0)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    real = cli.subprocess.Popen
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda a, **k: started.append(a[0]) or window if a[0] == "nexus-agent" else real(a, **k))
+    A = lambda case, js=True, **k: type("A", (), {"case": case, "json": js, "note": "", **k})
+    fault = tmp_path / ".local/state/faultguard/repairs/case-003"
+
+    # FAULT_GUARD is at work: nothing starts, nothing is copied
+    slot.take("FAULT_GUARD", 3, str(fault)), slot.hand_over(window.pid)
+    for do in (lambda: cli.fix(A(7)), lambda: cli.fix(A(7, False)), lambda: cli.undo(A(7)), lambda: cli.run(A(7, command="true"))):
+        with pytest.raises(SystemExit) as e:
+            do()
+        assert e.value.code == 75
+    out = capsys.readouterr().out
+    assert json.loads(out.splitlines()[0]) == {"event": "busy", "text": slot.words(slot.holder())} and "FAULT_GUARD" in told[0] and "FAULT_GUARD" in out.splitlines()[-1]
+    assert started == [] and not os.path.exists(cli.own_part(7)) and "nexus-agent" in str(hypr)
+
+    slot.release("FAULT_GUARD", 3)
+    cli.fix(A(7))
+    assert started == ["nexus-agent"] and json.loads(capsys.readouterr().out)["event"] == "handoff"
+    assert slot.holder()["pid"] == window.pid and slot.holder()["case"] == 7
+    with pytest.raises(SystemExit) as e:  # the same case again only brings the agent forward
+        cli.fix(A(7))
+    assert "already working on this case" in capsys.readouterr().out and started == ["nexus-agent"]
+    with pytest.raises(SystemExit) as e:  # its own agent may go on
+        cli.run(A(7, command="true"))
+    assert e.value.code == 0 and started[-2:] == [("perfguard", "approve", "--case", "7"), "true"]  # its copies are kept
+    cli.undo(A(7))
+    assert slot.holder()["case"] == 7 and repair.read(cli.own_part(7))["state"] == "open"  # its agent is still there
+    window.kill(), window.wait()
+    cli.undo(A(7))
+    assert slot.holder() is None
+
+
+def test_something_else_is_changing_the_phone(tmp_path, monkeypatch, capsys):
+    """The administrator's part says 75, and its sentence reaches the agent."""
+    def foot(a, **k):
+        with open(a[-2], "w") as f:
+            json.dump({"approved": True, "code": 75, "output": "Something else is changing the phone.\n"}, f)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(dispatch.subprocess, "run", foot)
+    assert dispatch.request("true") == 75 and "Something else" in capsys.readouterr().out and "75" in dispatch.fix_text(7)
+
+
+def test_notes_join_the_question(tmp_path, monkeypatch):
+    from perfguard import cli
+    from perfguard.prompt import TASK
+    (tmp_path / "n/x").mkdir(parents=True)
+    (tmp_path / "n/x/SKILL.md").write_text("# X\n\n## Voxtype\n\n- voxtype window reads files for ever, mail me@example.org\n\n## Other\n\n" + "- filler about nothing much\n" * 40)
+    q = "CONTEXT\n\nINCIDENT: cpu // Busy\n\nPRIMARY SUSPECT (x)\n- voxtype, unit a\n\n" + TASK
+    assert cli.with_notes(q) == q  # no notes on this phone
+    monkeypatch.setenv("NEXUS_NOTES", str(tmp_path / "n"))
+    t = cli.with_notes(q)
+    assert "reads files for ever" in t and "[EMAIL]" in t and t.endswith(TASK) and t.count(TASK) == 1
 
 
 def test_another_agent_opens_by_itself(tmp_path, monkeypatch, capsys):

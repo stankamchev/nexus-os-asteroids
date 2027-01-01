@@ -12,7 +12,9 @@ Sending is the user's act: `perfguard dispatch` runs as the user and gives claud
 plain words. `perfguard fix` then opens the active agent (`~/.config/nexus/agent`), which does the work with its own
 permission prompts. For administrator steps it calls `perfguard run 'COMMAND'`: a window shows the command, and the
 owner's password allows it. When the problem is gone it calls `perfguard done N 'what solved it'`; the daemon
-refuses that while its own measurements still show the problem. Finished cases leave the list but stay on disk
+refuses that while its own measurements still show the problem. `perfguard check N` tests the change
+with fixed rules and `perfguard undo N` puts back what the repair changed, administrator steps included (with the password). Only one repair runs at a time, also across FAULT_GUARD: a second
+one says who is at work, and a command that could not run for that reason ends with 75. Finished cases leave the list but stay on disk
 (`perfguard report --list --all`). A list of dangerous commands is refused outright. With another agent than claude active,
 `dispatch` goes straight to `fix`, because only claude can answer with its tools switched off.
 
@@ -29,6 +31,10 @@ the daemon itself has no right to end a program, and system services are refused
 
 `perfguard fine NAME` (the IT'S FINE button) stops a program from being pointed out as unused; `--undo` takes that back.
 It does not silence cases.
+
+For 5 minutes after a repair of either guard, PERF_GUARD also looks for changes too small for its usual limits: a program that uses 25% of a core more than it ever did in the ten minutes
+before, or a chip that is 8 °C hotter while nothing is going on. The first sleep of half an hour or more after a repair is compared with the ones before. Every warning that began soon after a
+repair says so and offers to undo it; nothing is undone by itself.
 
 An automatic case closes itself once its problem has been gone for 30 minutes, and its notification says so quietly. If the same
 problem came and went twice within a day, the next case stays open. Cases made by hand and sleep cases never close themselves.

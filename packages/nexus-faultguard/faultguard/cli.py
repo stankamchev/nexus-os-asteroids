@@ -7,7 +7,8 @@ import subprocess
 import sys
 import time
 
-from perfguard.cli import hyprctl, own_screen
+from nexuscheck import slot
+from perfguard.cli import afresh, describe, hyprctl, open_agent, own_screen, to_agent, toast, turn
 
 from . import __version__, SOCKET
 
@@ -100,26 +101,35 @@ def dispatch(a):
     from perfguard.dispatch import config
     from .dispatch import ASK, send, shared
     r = rpc("get_prompt", case=a.case)
-    code = send(r["case"], r["prompt"], cfg := config())
+    code = send(r["case"], with_notes(r["case"], r["prompt"]), cfg := config())
     if code == 0 and shared.plan(cfg) == ["handoff"]:
         subprocess.Popen(["faultguard", "explain", str(r["case"])], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     sys.exit(code)
 
 
-def toast(text):
-    print(text)
-    subprocess.run(["nexus-ipc", "toast", text.upper()], capture_output=True)
+def with_notes(case, question):
+    """Our own notes stay in the owner's folder, so they join here and not in the service."""
+    from nexuscheck import notes
+    from perfguard.prompt import TASK
+    from perfguard.redact import Redactor
+    c = rpc("get_case", case=case)
+    words = [c["title"], c["name"], c["unit"], c["frame"], (c.get("package") or {}).get("name"), *c["text"][:3], *c["log"][-3:]]
+    return notes.into(question, " ".join(str(x) for x in words if x), TASK, Redactor().text)[0]
+
+
+def prompt(a):
+    r = rpc("get_prompt", case=a.case, task=not a.facts)
+    print(with_notes(r["case"], r["prompt"]))
 
 
 def own_part(case):
-    from . import repair
+    from nexuscheck import repair
     return repair.own(os.path.expanduser("~"), case)
 
 
 def fix(a):
     """Open the active agent with the case. It does the work and asks first. Copies of the settings are made before."""
-    import shutil
-    from . import repair
+    from nexuscheck import repair
     from .dispatch import fix_text, online, shared
     r = rpc("get_prompt", case=a.case)
     n, folder = r["case"], own_part(r["case"])
@@ -131,22 +141,20 @@ def fix(a):
         text = "No internet right now. The report is saved, and the repair can start later."
         shared.say("offline", text) if a.json else toast(text)
         sys.exit(3)
-    if (repair.read(folder) or {"state": "open"})["state"] != "open":
-        shutil.rmtree(folder)  # a new attempt after an undone one
-    repair.keep(folder, [os.path.expanduser("~/") + x for x in repair.OWN])
+    turn("FAULT_GUARD", n, folder, a.json)
+    slot.begin(folder, [os.path.expanduser("~/") + x for x in repair.OWN])
+    repair.remember(folder)
     rpc("repair_changed", case=n, running=True)
-    own_screen()
-    if a.json:
-        subprocess.Popen(["nexus-agent", fix_text(n)], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return shared.say("handoff")
-    try:
-        os.execvp("nexus-agent", ["nexus-agent", fix_text(n)])
-    except OSError:
-        sys.exit("faultguard: nexus-agent is not installed")
+    open_agent(fix_text(n), a.json, "faultguard")
+
+
+def sync(a):
+    """For PERF_GUARD and the next repair: nobody works on this case any more."""
+    rpc("repair_changed", case=a.case)
 
 
 def keep(a):
-    from . import repair
+    from nexuscheck import repair
     for p in a.path:
         p = os.path.abspath(os.path.expanduser(p))
         if p == "/" or os.path.expanduser("~").startswith(p):
@@ -160,14 +168,17 @@ def run(a):
     c = rpc("get_case", case=a.case)
     if c["status"] != "OPEN":
         sys.exit("that case is done already")
+    if s := slot.other("FAULT_GUARD", c["case"]):
+        print(slot.words(s))
+        sys.exit(slot.BUSY)
     own_screen()
     code = shared.request(a.command, ("faultguard", "approve", str(c["case"]), *("--keep=" + os.path.abspath(p) for p in a.keep)), "FAULT_GUARD", forbidden)
     if code == 0:
-        from . import repair
+        from nexuscheck import repair
         repair.ran(own_part(c["case"]), a.command)
     rpc("repair_changed", case=c["case"], running=True, command=a.command if code == 0 else None)
     time.sleep(0.6)  # the shell goes home when a window closes; then return to the agent
-    hyprctl("dispatch", "hl.dsp.focus({ window = 'class:^nexus-agent$' })")
+    to_agent()
     sys.exit(code)
 
 
@@ -176,22 +187,25 @@ WAIT = 65  # a fault that stays away for a minute may be closed
 
 def repeat(a):
     """Do a known repair again, after the owner saw what it is. Needs no AI and no internet."""
-    from . import repair
-    from .dispatch import forbidden, shared
     c = rpc("get_case", case=a.case)
-    n, k = c["case"], c.get("known") or {}
-    if c["status"] != "OPEN" or not k.get("repeat"):
+    if c["status"] != "OPEN" or not (c.get("known") or {}).get("repeat"):
         sys.exit("there is no repair to repeat for this case")
-    old, new = own_part(k["case"]), own_part(n)
-    import fcntl
-    busy = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "faultguard-repeat.lock"), "w")
+    turn("FAULT_GUARD", c["case"], own_part(c["case"]))
     try:
-        fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return toast("This repair is already waiting for your password.")
+        mend_again(c)
+    finally:
+        slot.release("FAULT_GUARD", c["case"])
+
+
+def mend_again(c):
+    from nexuscheck import repair
+    from .dispatch import forbidden, shared
+    n, k = c["case"], c["known"]
+    old, new = own_part(k["case"]), own_part(n)
     if not (m := repair.read(old)):
         sys.exit("the earlier repair is no longer there")
-    repair.keep(new, [os.path.expanduser("~/") + x for x in repair.OWN] + [f["path"] for f in m["files"]])
+    slot.begin(new, [os.path.expanduser("~/") + x for x in repair.OWN] + [f["path"] for f in m["files"]])
+    repair.remember(new)
     rpc("repair_changed", case=n, running=True)
     did = repair.again(old)
     for command in m.get("commands", []):
@@ -200,9 +214,14 @@ def repeat(a):
         if code:
             repair.undo(new)
             rpc("repair_changed", case=n)
-            return toast("Stopped halfway. The case can undo it." if rpc("get_case", case=n).get("commands") else "You did not allow it. Nothing was changed." if code == 125 else "It did not work this time. Tap FIX IT FOR ME.")
+            return toast("Stopped halfway. The case can undo it." if rpc("get_case", case=n).get("commands") else "You did not allow it. Nothing was changed." if code == 125
+                         else "Something else is being changed right now. Nothing was changed here. Try again in a minute." if code == slot.BUSY else "It did not work this time. Tap FIX IT FOR ME.")
         repair.ran(new, command)
         rpc("repair_changed", case=n, running=True, command=command)
+    if bad := [x for x in repair.check(new) if x[0] == "FAIL"]:
+        repair.undo(new)
+        rpc("repair_changed", case=n)
+        return toast(f"It did not pass the check and was put back: {bad[0][2]}")
     if any("/hypr/" in p for p in did):
         hyprctl("reload")
     if c["layer"] == "SYSTEMD" and c["user"]:
@@ -261,20 +280,14 @@ def auto(a):
     print("the AI looks at new faults by itself, at most 5 a day, and changes nothing without your yes" if on else "the AI waits until you ask")
 
 
-def describe(r):
-    """What an undo puts back, for the owner to read."""
-    verb = {"new": "remove", "removed": "bring back", "changed": "put back"}
-    return "\n".join([f"{verb[f['what']]} {f['path']}" for f in r["files"] if f["admin"] and not f["undone"]] + [f"package {n}: back to {was}" if was else f"package {n}: remove" for n, was, _ in r["packages"]])
-
-
 def approve(a):
     """The window that `run` and `undo` open."""
     import shlex
-    from . import repair
+    from nexuscheck import repair
     from .dispatch import forbidden, shared
-    tool = ["/usr/bin/python3", "-I", "/usr/lib/nexus-faultguard/faultguard/repair.py"]
+    tool = ["/usr/bin/nexus-check", "as-root"]
     if a.command:
-        note = "The settings and the list of packages are copied first, so it can be undone." + "".join("\nAlso copied: " + p for p in a.keep)
+        note = "The settings and the list of packages are copied first, so it can be undone. Fixed rules check the result and put everything back if it breaks one." + "".join("\nAlso copied: " + p for p in a.keep)
         sys.exit(shared.approve(a.command, a.result, title="FAULT_GUARD // YOUR AGENT ASKS FOR PERMISSION", note=note, refuse=forbidden,
                                 real=shlex.join([*tool, "run", str(a.case), a.command, *a.keep])))
     r = rpc("repair_changed", case=a.case)
@@ -283,10 +296,11 @@ def approve(a):
 
 
 def undo(a):
-    from . import repair
+    from nexuscheck import repair
     from .dispatch import shared
     c = rpc("get_case", case=a.case)
     n, folder = c["case"], own_part(c["case"])
+    working = turn("FAULT_GUARD", n, folder, ours=True)
     repair.finish(folder)
     r = rpc("repair_changed", case=n)
     if not r or r["state"] != "done" or not (r["files"] or r["packages"]):
@@ -297,6 +311,9 @@ def undo(a):
         bad = shared.request("", ("faultguard", "approve", str(n)), "FAULT_GUARD", lambda c: None)
         if bad == 125:
             sys.exit("Nothing was undone.")
+        if bad == slot.BUSY:
+            toast("Something else is being changed right now. Nothing was undone. Try again in a minute.")
+            sys.exit(slot.BUSY)
     done_ = repair.undo(folder)
     for path, why in done_:
         print(path + ": " + (why or "put back"))
@@ -305,6 +322,10 @@ def undo(a):
     if any("/systemd/" in p for p, _ in done_):
         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
     rpc("repair_changed", case=n)
+    if working:
+        afresh(folder)
+    else:
+        slot.release("FAULT_GUARD", n)
     toast("Undone, but not everything. The report says what." if bad or any(w for _, w in done_) else f"The repair of case {n} is undone.")
 
 
@@ -317,8 +338,17 @@ def explain(a):
         sys.exit("faultguard: nexus-agent is not installed")
 
 
+def check(a):
+    """Fixed rules, no AI: may the repair of this case stay?"""
+    from nexuscheck import cli, repair
+    return cli.report(repair.check(own_part(a.case)), "the repair passes the checks")
+
+
 def done(a):
+    if check(a):
+        sys.exit(f"Not closed: the repair does not pass the checks. Correct it, or run `faultguard undo {a.case}`.")
     r = rpc("close_case", case=a.case, note=a.note)
+    slot.release("FAULT_GUARD", r["case"])
     print("case {case} is done".format(**r))
 
 
@@ -356,7 +386,7 @@ def main():
     add("crashes", crashes, "list the cases, with --all the finished ones too", every)
     add("show", show, "one case in full", case, js)
     add("modules", modules, "kernel modules, services, screens and packages that need a look, with --all every one", (("query",), {"nargs": "?"}), every)
-    add("prompt", lambda a: print(rpc("get_prompt", case=a.case, task=not a.facts)["prompt"]), "print the question for an AI model", case,
+    add("prompt", prompt, "print the question for an AI model", case,
         (("--facts",), {"action": "store_true", "help": "only what is known, without the question"}))
     add("fix", fix, "repair a case: show the known repair, or let the active agent do it", case, js, (("--new",), {"action": "store_true", "help": "always ask the agent"}))
     add("repeat", repeat, "do the known repair of this fault again", case)
@@ -370,6 +400,8 @@ def main():
     add("undo", undo, "put back what the repair of a case changed", must)
     add("dispatch", dispatch, "ask the AI model", case)
     add("explain", explain, "let the active agent explain a case without changing anything", must)
+    add("sync", sync, "for the guards: update a case nobody works on any more", must)
+    add("check", lambda a: sys.exit(check(a)), "test the repair of a case with fixed rules", must)
     add("done", done, "close a case that is solved", must, (("note",), {"nargs": "?", "default": "", "help": "what solved it"}))
     add("harmless", harmless, "never report this fault again", must)
     add("audit", audit, "check kernel, libraries and packages", (("--update",), {"action": "store_true", "help": "after a package update: in the background"}))

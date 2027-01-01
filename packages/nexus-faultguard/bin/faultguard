@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
 import sys
-sys.path[:0] = ["/usr/lib/nexus-faultguard", "/usr/lib/nexus-perfguard"]
+sys.path[:0] = ["/usr/lib/nexus-faultguard", "/usr/lib/nexus-perfguard", "/usr/lib/nexus-check"]
 from faultguard.cli import main
 main()

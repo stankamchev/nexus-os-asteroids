@@ -16,7 +16,7 @@ Item {
   readonly property int pos: r ? cases.findIndex(c => c.case === r.case) : -1
   readonly property var c: r ? r.culprit : null
   function pad(n) { return String(n).padStart(3, "0") }
-  function show(n) { Link.ask("get_report", n ? { case: n } : {}, (x, e) => { if (x) { const other = !root.r || root.r.case !== x.case; root.r = x; if (other && !root.sending) { root.answer = ""; root.trouble = ""; root.drawer = false; saved.reload() } } else if (e !== "no such report" && e !== "no open case") root.note = e }) }
+  function show(n) { Link.ask("get_report", n ? { case: n } : {}, (x, e) => { if (x) { const other = !root.r || root.r.case !== x.case; root.r = x; if (other && !root.sending) { root.answer = ""; root.busy = ""; root.trouble = ""; root.drawer = false; saved.reload() } } else if (e !== "no such report" && e !== "no open case") root.note = e }) }
   function load() { Link.ask("list_reports", { limit: 60 }, x => { if (x) root.cases = x }); show(want) }
   onLiveChanged: if (live) load()
   onWantChanged: if (live) load()
@@ -33,7 +33,13 @@ Item {
   // The model ends with "FIX: yes" or "FIX: no". Anything else counts as a maybe.
   readonly property string verdict: { const m = answer.match(/^\W*FIX:\W*(yes|no)\W*$/im); return m ? m[1].toLowerCase() : "" }
   readonly property string plain: answer.replace(/^\W*FIX:.*$/gim, "").replace(/\*\*|^#+ /gm, "").trim()
-  function fix() { Quickshell.execDetached(["perfguard", "fix", String(r.case)]) }
+  property string busy: "" // somebody else is repairing
+  function fix() { if (mend.running) return; busy = ""; mend.command = ["perfguard", "fix", String(r.case), "--json"]; mend.running = true }
+  Process { // the agent opens in its own window
+    id: mend
+    stdout: SplitParser { onRead: line => { try { const m = JSON.parse(line); if (m.event === "busy") root.busy = m.text } catch (e) { } } }
+    stderr: SplitParser { onRead: line => root.busy = line }
+  }
   FileView { // an answer that came earlier is still there
     id: saved
     path: root.r ? (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/perfguard/answers/answer-" + root.pad(root.r.case) + ".md" : ""
@@ -97,7 +103,7 @@ Item {
       Film { x: 8; y: 32; width: parent.width - 16; height: 156; points: root.r ? root.r.seismograph : [] }
     }
     Panel {
-      width: parent.width; height: 116; title: "SPECIMEN // " + (root.r ? root.r.title.toUpperCase() : "")
+      width: parent.width; height: takeback.visible ? 136 : 116; title: "SPECIMEN // " + (root.r ? root.r.title.toUpperCase() : "")
       Column {
         x: 12; y: 33; width: parent.width - 24; spacing: 4
         Repeater {
@@ -106,13 +112,13 @@ Item {
             ["UNIT", root.c ? root.c.unit : "-"],
             ["BASELINE", root.r.score.score + "/100 (" + root.r.score.drift + "%) \u00b7 " + root.r.value + " " + root.r.unit + ", limit " + root.r.limit],
             ["TRACE", root.r.scroll ? root.r.scroll.fps + " FPS \u00b7 longest hole " + root.r.scroll.longest_ms + " ms \u00b7 " + root.r.scroll.cause : root.r.standby && root.r.rule === "standby" ? root.r.standby.ma + " mA asleep \u00b7 ideal 65" : root.c ? root.c.wake + " wakes/s \u00b7 " + root.c.cpu + "% CPU" + (root.c.ma ? " \u00b7 ~" + root.c.ma + " mA" : "") + (root.r.processes.length ? " \u00b7 " + root.r.processes[0].wchan : "") : "-"]
-          ]
+          ].concat(root.r.after ? [["SINCE", root.r.after.text.replace(/^It began /, "").replace(/ the repair of .*$/, " a repair")]] : [])
           Row { required property var modelData; width: parent.width; spacing: 6; Txt { width: 66; text: modelData[0]; color: Theme.amber } Txt { width: parent.width - 72; text: modelData[1] } }
         }
       }
     }
     Panel { // the cartridge
-      width: parent.width; height: page.height - y - 53; title: "AI FIX PROMPT // REDACTED"
+      width: parent.width; height: page.height - y - (takeback.visible ? 106 : 53); title: "AI FIX PROMPT // REDACTED"
       Head { anchors { right: parent.right; rightMargin: 12 } y: 6; text: "[ MARK DONE ]"; color: Theme.amber; MouseArea { anchors { fill: parent; margins: -10 } onClicked: root.finish() } }
       Rectangle {
         anchors { fill: parent; margins: 8; topMargin: 33 } color: "#ff0e1112"; border.width: 1; border.color: "#90000000"
@@ -120,6 +126,23 @@ Item {
           anchors { fill: parent; margins: 7 } contentHeight: payload.height; clip: true; boundsBehavior: Flickable.StopAtBounds
           Txt { id: payload; width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone; font.pixelSize: 10; lineHeight: 1.2; text: root.r ? root.r.prompt : "" }
         }
+      }
+    }
+    Key { // it may come from a repair
+      id: takeback
+      objectName: "takeback"
+      property int asked: 0 // the case whose repair was just taken back
+      readonly property var a: root.r && root.r.after ? root.r.after : null
+      property bool sure: false
+      visible: a !== null; on: a !== null && !a.undone && asked !== a.case; width: parent.width; height: 46
+      label: a === null ? "" : a.undone ? "THAT REPAIR WAS UNDONE" : asked === a.case ? "PUTTING IT BACK..." : sure ? "[ SURE? PUT IT BACK ]" : "[ UNDO THE REPAIR OF " + (a.who === "PERF_GUARD" ? "PERF" : "FAULT") + " CASE #" + root.pad(a.case) + " ]"
+      onTapped: if (sure) { sure = false; asked = a.case; Quickshell.execDetached([a.who === "PERF_GUARD" ? "perfguard" : "faultguard", "undo", String(a.case)]); wait.left = 90; wait.restart() } else { sure = true; letgo.restart() }
+      Timer { id: letgo; interval: 4000; onTriggered: takeback.sure = false }
+      Timer { // look until it is done; after three minutes it was refused
+        id: wait
+        property int left: 0
+        interval: 2000; repeat: true
+        onTriggered: { if (--left <= 0 || takeback.a === null || takeback.a.undone) { stop(); takeback.asked = 0 } else root.show(root.r.case) }
       }
     }
     Row {
@@ -163,8 +186,8 @@ Item {
         Key { width: acts.width * 0.62 - 8; height: 46; primary: true; label: acts.calm ? "[ CLOSE THIS CASE ]" : "[ FIX IT FOR ME ]"; onTapped: acts.calm ? root.finish() : root.fix() }
         Key { width: acts.width * 0.38; height: 46; label: acts.calm ? "[ ASK AGENT ]" : "[ MARK DONE ]"; onTapped: acts.calm ? root.fix() : root.finish() }
       }
-      Txt { y: 52; width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; color: Theme.mist; font.pixelSize: 10
-        text: acts.calm ? "Nothing needs fixing." : "Your agent does the work and closes the case when it is solved. Administrator steps need your password." }
+      Txt { y: 52; width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; color: root.busy ? Theme.amber : Theme.mist; font.pixelSize: 10
+        text: root.busy ? root.busy : acts.calm ? "Nothing needs fixing." : "Your agent does the work and closes the case when it is solved. Administrator steps need your password." }
     }
   }
 }
