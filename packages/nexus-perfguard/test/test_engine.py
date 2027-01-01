@@ -58,6 +58,34 @@ def test_profiles():
     assert p.update(60, {**soc, "screen": False}) == "standby"
 
 
+def test_playing_is_neither_idle_nor_standby():
+    p, soc = Profile(), {"touch": 0, "screen": True, "cpu": {"load": 22}, "playing": True}
+    assert p.update(0, soc) == "idle" and p.update(5, soc) == "idle" and p.update(10, soc) == "media"  # the sound of a message is over by then
+    assert p.update(15, {**soc, "touch": 60}) == "media" and p.update(20, {**soc, "screen": False}) == "media"
+    quiet = {**soc, "playing": False}
+    assert p.update(28, quiet) == "media" and p.update(33, soc) == "media"  # between two videos
+    assert p.update(60, quiet) == "idle"
+    p.update(70, {**soc, "cpu": {"load": 60}})
+    assert p.update(81, {**soc, "cpu": {"load": 60}}) == "heavy"
+
+
+def test_what_counts_as_playing(tmp_path):
+    from perfguard.soc import Soc
+    from phone import Phone
+    phone = Phone(tmp_path)
+    phone.soc()
+    chip, sound = "/sys/bus/platform/devices/aa00000.video-codec/power/runtime_status", "/proc/asound/card0/pcm0p/sub0/status"
+    phone.put(chip, "suspended\n")
+    soc = Soc(phone.fs)
+    assert soc.sample(0)["playing"] is False  # no sound card yet
+    phone.put(sound, "closed\n")
+    assert soc.sample(1)["playing"] is False
+    phone.put(sound, "state: RUNNING\nowner_pid   : 1\n")
+    assert soc.sample(2)["playing"] is True
+    phone.put(sound, "closed\n"), phone.put(chip, "active\n")
+    assert soc.sample(3)["playing"] is True  # a video without sound
+
+
 def group(name="app", **k):
     return {"key": name, "name": name, "unit": name + ".service", "pid": 7, "pids": 1, "cpu": 0, "gpu": 0, "io": 0, "rss": 100, "wake": 0, "impact": 0, "critical": False, **k}
 
@@ -104,6 +132,31 @@ def test_limits(change, rule, after):
 
 def test_busy_graphics_are_fine_while_in_use():
     assert not run(detect.Detector(), ctx(gpu=1050, profile="interactive"), 0, 100)
+
+
+# What the phone really measured on 1 January 2027, in Brave.
+CHIP = dict(cpu=12.1, mem=0, io=0, gpu=264, ram=3.6, temp=42.1, fps=None, ma=790)
+SOFTWARE = dict(cpu=5.92, mem=0, io=.15, gpu=264, ram=4, temp=46.5, fps=None, ma=1600)
+
+
+def playing(live, wake, profile="media", unit="app-org.chromium.Chromium-9.scope"):
+    score = Baseline().score(profile, live)["score"]
+    bat = {"discharging": True, "rolling": {"active": live["ma"], "idle": live["ma"]}}
+    c = ctx(cpu=live["cpu"], io=live["io"], gpu=live["gpu"], temp=live["temp"], score=score, profile=profile, battery=bat, groups=[group("brave", cpu=70, wake=wake, unit=unit)])
+    return {i["rule"] for i in run(detect.Detector(), c, 0, 400)}
+
+
+def test_a_healthy_video_is_no_case_and_a_bad_one_is():
+    assert playing(CHIP, 1776, "idle") == {"cpu", "wakeups"} and playing(CHIP, 0, "idle") == {"cpu", "drain"}  # what it used to say
+    assert not playing(CHIP, 1776) and not playing({**CHIP, "gpu": 1050}, 2328)
+    assert {"thermal", "wakeups"} <= playing(SOFTWARE, 3768)
+    assert playing({**CHIP, "cpu": 21}, 0) == {"cpu"}
+    assert playing(CHIP, 849, unit="netd.service") == {"wakeups"}  # something else, behind the music
+
+
+def test_a_warm_chip_after_the_screen_went_off():
+    warm = ctx(score=79, profile="standby")
+    assert not run(detect.Detector(), warm, 0, 300) and run(detect.Detector(), warm, 0, 302)
 
 
 def test_idle_drain_and_wakeups_only_on_battery():

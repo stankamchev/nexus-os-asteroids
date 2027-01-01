@@ -90,3 +90,12 @@ def test_only_the_crashed_thread():
 
 def test_warnings_while_starting_are_noise():
     assert sort.classify(r.kernel("WARNING: drivers/clk/qcom/clk-rcg2.c:136 at update_config+0xd4/0xe8, CPU#4: swapper/0/1")) is None
+
+
+def test_a_login_while_the_phone_falls_asleep():
+    """Seen on 1 January 2027: one refused login made four cases."""
+    quiet = [r.job("user-0.slice", "frozen", user=False), r.job("user-1000.slice", "frozen", user=False), r.job("user-runtime-dir@0.service", user=False),
+             r.job("user@0.service", user=False), r.job("session-294.scope", user=False)]
+    assert [sort.classify(x) for x in quiet] == [None] * 5
+    for name in ("user@1000.service", "user-runtime-dir@1000.service", "imsd.service"):
+        assert sort.classify(r.job(name, user=False))["unit"] == name

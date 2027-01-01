@@ -11,6 +11,8 @@ SEED = {
     "idle": {"cpu": (2, 12), "mem": (0, 2), "io": (2, 15), "gpu": (264, 1050), "ram": (4.5, 9), "temp": (36, 45), "fps": (0, 30), "ma": (250, 450)},
     "interactive": {"cpu": (4, 14), "mem": (0, 2), "io": (4, 18), "gpu": (1050, 1051), "ram": (6, 9.5), "temp": (40, 48), "fps": (5, 40), "ma": (600, 1100)},
     "heavy": {"cpu": (10, 30), "mem": (0.5, 4), "io": (10, 30), "gpu": (1050, 1051), "ram": (7.5, 10), "temp": (50, 70), "fps": (10, 50), "ma": (1200, 2200)},
+    # Measured over an hour of YouTube in Brave on the video chip: 11-12 % CPU stall, 42 degrees, 733 mA.
+    "media": {"cpu": (10, 20), "mem": (0, 2), "io": (4, 18), "gpu": (1050, 1051), "ram": (6, 9.5), "temp": (42, 48), "fps": (5, 40), "ma": (750, 1100)},
     "standby": {"cpu": (2, 12), "mem": (0, 2), "io": (2, 15), "gpu": (264, 1050), "ram": (4.5, 9), "temp": (34, 42), "fps": (0, 100), "ma": (65, 100)},
 }
 STANDBY = {"ma": 65, "mw": 250, "pct_hr": 1.3, "adsp_island_pct": 90}
@@ -101,10 +103,10 @@ def axes_of(psi, soc, battery, profile):
 
 
 class Profile:
-    """standby / idle / interactive / heavy, without flickering between them."""
+    """standby / idle / media / interactive / heavy, without flickering between them."""
 
     def __init__(self):
-        self.touched = self.busy_since = None
+        self.touched = self.busy_since = self.playing_since = self.played = None
         self.name = "idle"
 
     def update(self, now, soc):
@@ -114,10 +116,18 @@ class Profile:
             self.busy_since = self.busy_since if self.busy_since is not None else now
         elif soc["cpu"]["load"] < 30:
             self.busy_since = None
-        if not soc["screen"]:
-            self.name = "standby"
-        elif self.busy_since is not None and now - self.busy_since >= 10:
+        if soc.get("playing"):
+            self.playing_since = self.playing_since if self.playing_since is not None else now
+            self.played = now
+        elif self.played is not None and now - self.played >= 10:  # a pause between two videos
+            self.playing_since = self.played = None
+        media = self.playing_since is not None and now - self.playing_since >= 10  # not for the sound of a message
+        if soc["screen"] and self.busy_since is not None and now - self.busy_since >= 10:
             self.name = "heavy"
+        elif media:
+            self.name = "media"
+        elif not soc["screen"]:
+            self.name = "standby"
         elif self.touched is not None and now - self.touched < 30:
             self.name = "interactive"
         else:

@@ -30,12 +30,21 @@ class Soc:
         self.dpms = next(iter(fs.glob("/sys/class/drm/card*-DSI-*/dpms")), None)
         self.crtc = next(iter(fs.glob("/sys/kernel/debug/dri/*display-controller/crtc-0/status")), None)
         self.touch = self._touch_irq()
+        self.decoder = next(iter(fs.glob("/sys/bus/platform/devices/*.video-codec/power/runtime_status")), None)
+        self.speakers = []
 
     def _touch_irq(self):
         for line in (self.fs.read("/proc/interrupts") or "").splitlines():
             if re.search(r"\b(spi0\.0|goodix\S*|fts\S*|\S*touch\S*)\s*$", line):
                 return "/sys/kernel/irq/%s/per_cpu_count" % line.split(":")[0].strip()
         return None
+
+    def _playing(self):
+        """Sound is coming out, or the video chip is at work."""
+        if self.decoder and (self.fs.read(self.decoder) or "").strip() == "active":
+            return True
+        self.speakers = self.speakers or self.fs.glob("/proc/asound/card*/pcm*p/sub*/status")  # the sound card may come after us
+        return any("RUNNING" in (self.fs.read(p) or "") for p in self.speakers)
 
     def _rate(self, key, value, dt):
         old = self.prev.get(key)
@@ -108,6 +117,7 @@ class Soc:
                       "refresh": int(m[1]) if m else 0}
         n = sum(int(x) for x in (fs.hot(self.touch) or "0").strip().split(",")) if self.touch else 0
         out["touch"] = round(self._rate("touch", n, dt), 1)
+        out["playing"] = self._playing()
         self.at = now
         return out
 

@@ -5,18 +5,24 @@ import math
 COOLDOWN = 300
 MEMORY = 15  # seconds: an alarm comes late, and who caused it may be gone by then
 WAKE_LIMIT = 500
+WAKE_MEDIA = 3000  # an app that plays a video: 1800 with the video chip, 3800 and more without it
+APPS = ("app-", "wayland-wm@", "session-")
 
 
 class Rule:
-    def __init__(self, key, kind, seconds, title, value, limit, unit, blame, heavy_ok=False):
+    def __init__(self, key, kind, seconds, title, value, limit, unit, blame, heavy_ok=False, media=None):
         self.key, self.kind, self.seconds, self.title = key, kind, seconds, title
         self.value, self.limit, self.unit, self.blame, self.heavy_ok = value, limit, unit, blame, heavy_ok
+        self.usual, self.media = limit, media or limit  # playing something is work, not idling
         self.since = None
         self.active = False
 
     def step(self, now, ctx):
         """True once, when the value has been over its limit for long enough."""
         v = self.value(ctx)
+        self.limit = self.media if ctx["profile"] == "media" else self.usual
+        # With the screen just off, the chip is still warm from before.
+        seconds = 300 if self.key == "score" and ctx["profile"] == "standby" else self.seconds
         over = v is not None and (v < self.limit if self.key == "score" else v > self.limit)
         if self.heavy_ok and ctx["profile"] == "heavy":
             over = False
@@ -25,7 +31,7 @@ class Rule:
             return False
         if self.since is None:
             self.since = now
-        if self.active or now - self.since < self.seconds:
+        if self.active or now - self.since < seconds:
             return False
         self.active = True
         return True
@@ -34,7 +40,7 @@ class Rule:
 def rules():
     psi = lambda k, lvl: (lambda c: c["psi"][k][lvl]["avg10"])
     return [
-        Rule("cpu", "PERF_SLOWDOWN", 15, "Apps are waiting for the processor", psi("cpu", "some"), 12, "%", "cpu"),
+        Rule("cpu", "PERF_SLOWDOWN", 15, "Apps are waiting for the processor", psi("cpu", "some"), 12, "%", "cpu", media=20),
         Rule("memory", "PERF_SLOWDOWN", 15, "The phone is short of memory", psi("memory", "full"), 2, "%", "rss"),
         Rule("io", "PERF_SLOWDOWN", 15, "Apps are waiting for storage", psi("io", "some"), 15, "%", "io"),
         Rule("gpu", "PERF_SLOWDOWN", 30, "Graphics stay at full speed with nothing to do",
@@ -107,13 +113,14 @@ class Detector:
         busy = set()
         if ctx["battery"].get("discharging"):
             for g in ctx["groups"]:
-                if g["wake"] > WAKE_LIMIT and g["key"] != "kernel":
+                limit = WAKE_MEDIA if ctx["profile"] == "media" and g["unit"].startswith(APPS) else WAKE_LIMIT
+                if g["wake"] > limit and g["key"] != "kernel":
                     busy.add(g["key"])
                     since = self.waking.setdefault(g["key"], now)
                     if since is not None and now - since >= 60:
                         self.waking[g["key"]] = None  # told; quiet until it calms down
                         if self._ready(now, ("BATTERY_DRAIN", g["key"])):
-                            out.append(incident("BATTERY_DRAIN", "wakeups", "One program keeps waking the phone", g["wake"], WAKE_LIMIT, "wakes/s", 60, g))
+                            out.append(incident("BATTERY_DRAIN", "wakeups", "One program keeps waking the phone", g["wake"], limit, "wakes/s", 60, g))
         for k in [k for k in self.waking if k not in busy]:
             del self.waking[k]
         return out

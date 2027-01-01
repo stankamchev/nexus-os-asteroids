@@ -92,6 +92,10 @@ def unit(e, owner):
     if result in ("core-dump", "success", "done", "canceled", "skipped", "") or (e["MESSAGE_ID"] == JOB and result == "failed"):
         return None  # the crash, or the failure itself, is reported on its own
     full = user or e.get("UNIT", "")
+    # While the phone falls asleep, logins are frozen and a new one is refused. And a login of another account is not the owner's business.
+    login = re.match(r"(?:user-runtime-dir@|user@|user-)(\d+)\.(?:service|slice)$", full)
+    if result == "frozen" or login and login[1] != str(owner) or full.endswith(".scope") and result == "dependency":
+        return None
     name = steady(full)
     short = name.removesuffix(".service")
     crit = result == "start-limit-hit" or short in CRITICAL

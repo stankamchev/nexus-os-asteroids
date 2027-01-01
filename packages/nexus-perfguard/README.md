@@ -33,6 +33,12 @@ It does not silence cases.
 An automatic case closes itself once its problem has been gone for 30 minutes, and its notification says so quietly. If the same
 problem came and went twice within a day, the next case stays open. Cases made by hand and sleep cases never close themselves.
 
+## While something plays
+
+Sound coming out, or the video chip at work, for 10 seconds counts as playing, with its own limits. They come from an hour of
+YouTube in Brave: 11 to 12% waiting for the processor, 42 °C and 733 mA are normal then. A video that runs hot, drains much more
+or keeps the processor busy still gets a case, and so does a system service that wakes the phone behind the music.
+
 ## What used the battery
 
 `perfguard usage [--week]`, or BY APP on the BASELINE tab. Counted only while off the cable, kept for 8 days in

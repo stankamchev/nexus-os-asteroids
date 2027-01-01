@@ -82,7 +82,7 @@ class Daemon:
         psi = self.psi.sample(t)
         soc = self.soc.sample(t, full=look or not self.now)
         profile = self.profile.update(t, soc)
-        mode = {"idle": "idle", "standby": "standby"}.get(profile, "active")
+        mode = "standby" if not soc["screen"] else "idle" if profile == "idle" else "active"
         if t - self.last["battery"] >= (4 if look else 14):
             self.last["battery"] = t
             self.usage.note(self.battery.sample(t, mode))
