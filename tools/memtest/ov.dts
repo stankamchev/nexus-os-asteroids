@@ -1,0 +1,11 @@
+/dts-v1/;
+/plugin/;
+#include <dt-bindings/interconnect/qcom,icc.h>
+#include <dt-bindings/interconnect/qcom,milos-rpmh.h>
+&{/soc@0} {
+	nexus-mem-test {
+		compatible = "nexus,mem-test";
+		interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+				 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ACTIVE_ONLY>;
+	};
+};

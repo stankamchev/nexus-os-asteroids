@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Obsidian's own aarch64 build. The AUR has x86_64 only.
+pkgname=obsidian-bin
+pkgver=1.16.2
+pkgrel=1
+pkgdesc="Notes on top of a folder of Markdown files (official build)"
+arch=(aarch64)
+url="https://obsidian.md"
+license=(LicenseRef-Obsidian)
+depends=(alsa-lib at-spi2-core cairo dbus expat glib2 glibc gtk3 libcups libdrm libgcc libx11 libxcb libxcomposite
+         libxdamage libxext libxfixes libxkbcommon libxrandr mesa nspr nss pango)
+provides=("obsidian=$pkgver")
+conflicts=(obsidian)
+options=(!strip !debug)
+source=("https://github.com/obsidianmd/obsidian-releases/releases/download/v$pkgver/obsidian-$pkgver-arm64.tar.gz" obsidian.desktop)
+sha256sums=(d70c630c179119f6f8916e6bdd3ea419cadf2d910fe1d4f0626be74d32bae0b8 SKIP)
+
+package() {
+  install -d "$pkgdir/opt" "$pkgdir/usr/bin"
+  cp -r --no-preserve=ownership "obsidian-$pkgver-arm64" "$pkgdir/opt/obsidian"
+  chmod 4755 "$pkgdir/opt/obsidian/chrome-sandbox"
+  ln -s /opt/obsidian/obsidian "$pkgdir/usr/bin/obsidian"
+  install -Dm644 -t "$pkgdir/usr/share/applications" obsidian.desktop
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  ln -s /opt/obsidian/LICENSE.electron.txt "$pkgdir/usr/share/licenses/$pkgname/"
+}

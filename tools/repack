@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# repack OUTDIR PACKAGE...: make a package file again from an installed package.
+set -euo pipefail; export LC_ALL=C
+out=$1; shift
+for p; do
+  # A folder with another group is fine; a changed file is not.
+  ! pacman -Qkk "$p" 2>&1 | grep -E 'SHA256|Size mismatch|No such file' | grep -v '^backup file' | grep -q . || { echo "$p: installed files differ, not repacked" >&2; exit 1; }
+  d=$(echo /var/lib/pacman/local/"$p"-[0-9]*-*/); t=$(mktemp -d); f() { awk -v k="%$1%" '$0==k{y=1;next} /^$/{y=0} y' "$d/desc"; }
+  { echo "pkgname = $p"; echo "pkgbase = $(f BASE)"; echo "pkgver = $(f VERSION)"; echo "pkgdesc = $(f DESC)"; echo "url = $(f URL)"
+    echo "builddate = $(f BUILDDATE)"; echo "packager = Nexus-OS repack"; echo "size = $(f SIZE)"; echo "arch = $(f ARCH)"
+    f LICENSE | sed 's/^/license = /'; f CONFLICTS | sed 's/^/conflict = /'; f PROVIDES | sed 's/^/provides = /'; f DEPENDS | sed 's/^/depend = /'
+    awk '$0=="%BACKUP%"{y=1;next} /^$/{y=0} y{print "backup = "$1}' "$d/files"; } > "$t/.PKGINFO"
+  cp "$d/mtree" "$t/.MTREE"; l=(.PKGINFO .MTREE); [[ ! -f $d/install ]] || { cp "$d/install" "$t/.INSTALL"; l+=(.INSTALL); }
+  awk '$0=="%FILES%"{y=1;next} /^$/{y=0} y' "$d/files" > "$t/list"
+  n=$out/$p-$(f VERSION)-$(f ARCH).pkg.tar.zst
+  tar --no-recursion --numeric-owner --xattrs --acls -cf - -C "$t" "${l[@]}" -C / -T "$t/list" | zstd -q -f -o "$n"
+  pacman -Qp "$n"
+done

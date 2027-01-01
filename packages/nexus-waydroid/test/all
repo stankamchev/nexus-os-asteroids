@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Harden a made-up Waydroid tree, then check it.
+set -eu
+cd "$(dirname "$0")/.."
+bash -n nexus-waydroid; bash -n check
+t=$(mktemp -d); l=$t/var/lib/waydroid/lxc/waydroid; mkdir -p "$l"
+python3 - "$t" <<'P'
+import importlib.util, importlib.machinery, os, sys
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("h", importlib.machinery.SourceFileLoader("h", "harden"))); m.__loader__.exec_module(m)
+for rel in {c[0] for c in m.CUTS}:
+    p = os.path.join(sys.argv[1], rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").write("".join(c[1] for c in m.CUTS if c[0] == rel))
+open(os.path.join(sys.argv[1], m.LXC_DIR, "config"), "w").write("lxc.arch = aarch64\n")
+P
+python3 harden patch "$t"; python3 harden config "$t"; python3 harden verify "$t"
+python3 harden patch "$t"; python3 harden config "$t" # again: nothing more to do
+[ "$(grep -c '^lxc.include' "$l/config")" = 1 ]
+echo 'lxc.cgroup2.devices.allow = a' >> "$l/config"
+if python3 harden verify "$t" >/dev/null; then echo "FAIL: open device rule accepted"; exit 1; fi
+echo "nexus-waydroid tests passed"

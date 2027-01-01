@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-waydroid
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Nexus-OS Waydroid checks: keeps Android away from storage, cameras and debug registers"
+arch=(any)
+license=(MIT)
+depends=(bash python waydroid lxc nftables dnsmasq systemd)
+backup=(etc/nexus/waydroid.conf)
+options=(!strip !debug)
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  install -Dm755 -t "$pkgdir/usr/bin" nexus-waydroid
+  install -Dm755 -t "$pkgdir/usr/lib/nexus/waydroid" check harden
+  install -Dm644 -t "$pkgdir/usr/share/nexus/waydroid" lxc-nexus.conf
+  install -Dm644 -t "$pkgdir/etc/nexus" waydroid.conf
+  install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" 90-nexus-waydroid.hook
+  install -Dm644 container.conf "$pkgdir/usr/lib/systemd/system/waydroid-container.service.d/nexus.conf"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
