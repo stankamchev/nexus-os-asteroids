@@ -1,0 +1,15 @@
+#!/bin/bash
+# Everything that can be checked without the phone.
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+pytest -q -p no:cacheprovider test
+# Load every screen for real, without a display, against the real daemon and a made-up phone.
+t=$(mktemp -d); trap 'kill $pid 2>/dev/null || :; rm -r "$t"' EXIT
+cp -r shell/quickshell/faultguard/. "$t/"; cp test/shot.qml "$t/shell.qml"; mkdir -p "${SHOTS:=$t/shots}"
+python3 test/demo.py "$t/s" ${CALM:+calm} & pid=$!
+for _ in $(seq 80); do [ -S "$t/s" ] && break; sleep .1; done
+SHOTS=$SHOTS FAULTGUARD_SOCKET=$t/s XDG_RUNTIME_DIR=$t XDG_STATE_HOME=$t QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 30 qs -p "$t" >"$t/log" 2>&1 || :
+if ! grep -q "SHOTS DONE" "$t/log" || grep -E "ERROR|TypeError|ReferenceError|Unable to assign|Binding loop|\.qml:?[0-9]*\[" "$t/log"; then cat "$t/log"; echo "screens: FAILED"; exit 1; fi
+[ "$(ls "$SHOTS"/tab*.png | wc -l)" = 11 ]
+echo "screens ok"

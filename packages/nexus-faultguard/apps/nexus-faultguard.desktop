@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FAULT_GUARD
+Comment=Crashes, failed services and broken packages
+Exec=faultguard ui
+Icon=nexus-faultguard
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=nexus-faultguard

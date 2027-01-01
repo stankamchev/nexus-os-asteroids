@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-faultguard
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="FAULT_GUARD: crashes, failed services and broken packages on Nexus-OS"
+arch=(any)
+license=(MIT OFL-1.1)
+depends=('nexus-perfguard>=0.7.2' python quickshell hyprland systemd pacman wl-clipboard elfutils ttf-jetbrains-mono-nerd)
+optdepends=('nexus-shell: shows its alerts and opens the agent' 'sudo: repairs that need the administrator')
+options=(!strip !debug)
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-faultguard" share="$pkgdir/usr/share/nexus-faultguard"
+  install -d "$lib/faultguard" "$share"
+  install -m644 faultguard/*.py "$lib/faultguard/"
+  install -m644 bin/faultguardd bin/faultguard-stuck "$lib/"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/faultguard"
+  cp -r --no-preserve=ownership shell "$share/"
+  install -Dm755 bin/faultguard "$pkgdir/usr/bin/faultguard"
+  install -Dm644 systemd/faultguardd.service "$pkgdir/usr/lib/systemd/system/faultguardd.service"
+  install -Dm644 systemd/faultguard-stuck.service "$pkgdir/usr/lib/systemd/system/faultguard-stuck.service"
+  install -Dm644 hooks/90-nexus-faultguard-audit.hook "$pkgdir/usr/share/libalpm/hooks/90-nexus-faultguard-audit.hook"
+  install -Dm644 apps/nexus-faultguard.desktop "$pkgdir/usr/share/applications/nexus-faultguard.desktop"
+  install -Dm644 apps/nexus-faultguard.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-faultguard.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 shell/quickshell/faultguard/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

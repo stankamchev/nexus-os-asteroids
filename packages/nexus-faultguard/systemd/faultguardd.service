@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=FAULT_GUARD crash and fault watcher
+After=dbus.socket systemd-journald.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/lib/nexus-faultguard/faultguardd
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=faultguard
+StateDirectory=faultguard
+# It must never be in the way of what it watches.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+# Most of this is the log itself, mapped while it is read.
+MemoryHigh=96M
+MemoryMax=192M
+# It reads everything, so it gets no way out: no network at all.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/home
+PrivateTmp=yes
+ProtectClock=yes
+# Not ProtectKernelModules: that hides the modules folder, which is checked here. Loading modules is impossible without its capability and system calls.
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_SYSLOG
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

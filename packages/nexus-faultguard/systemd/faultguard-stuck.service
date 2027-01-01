@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# Started by faultguardd after the power button was pressed.
+[Unit]
+Description=FAULT_GUARD check for a stuck screen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/lib/nexus-faultguard/faultguard-stuck
+TimeoutStartSec=120
+StateDirectory=faultguard
+# No network. It looks into the two programs that draw the screen, which needs these rights and no others.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_KILL CAP_SYSLOG CAP_SYS_PTRACE CAP_SYS_ADMIN
+SystemCallArchitectures=native

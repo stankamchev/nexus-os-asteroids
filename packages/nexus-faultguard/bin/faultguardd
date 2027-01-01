@@ -1,0 +1,4 @@
+import sys
+sys.path[:0] = ["/usr/lib/nexus-faultguard", "/usr/lib/nexus-perfguard"]
+from faultguard.daemon import main
+main()
