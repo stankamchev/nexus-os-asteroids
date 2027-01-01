@@ -67,7 +67,7 @@ The PERF_GUARD, FAULT_GUARD and Files pictures show made-up test data.
 
 ## Installing
 
-Nexus-OS lives on slot B, next to the original Android system on slot A. The install goes in eight checked steps: full backup, slot check, image build, system, trial start from the computer, writing `boot_b`, marking the slot, and a restart without the cable. All eight passed on the test phone on 27 and 28 December 2026.
+Nexus-OS lives on slot B, next to the original Android system on slot A. The install goes in eleven checked steps: unlock, first start from the computer, full backup, firmware from your own phone, system image, slot check, trial start, writing `boot_b`, marking the slot, and a restart without the cable. All of them passed on the test phone on 27 and 28 December 2026.
 
 [The whole procedure](docs/INSTALL.md)
 
