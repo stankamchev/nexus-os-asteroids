@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nexus Files
+GenericName=File manager
+Comment=Look at, copy, move and delete files
+Exec=nexus-files %U
+Icon=nexus-files
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=folder;archive;documents;downloads;trash;
+MimeType=inode/directory;
+StartupWMClass=nexus-files

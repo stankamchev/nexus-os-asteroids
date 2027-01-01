@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-files
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="The Files app of Nexus-OS: browse, search, copy, move, rename and trash"
+arch=(any)
+license=(MIT)
+depends=(python python-gobject libarchive quickshell qt6-svg qt6-imageformats hyprland glib2 ttf-jetbrains-mono-nerd adwaita-fonts)
+optdepends=('nexus-shell: goes back to the home screen')
+checkdepends=(python-pytest bubblewrap)
+options=(!strip !debug)
+
+check() { "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-files" share="$pkgdir/usr/share/nexus-files"
+  install -d "$lib/files" "$share/shell/quickshell"
+  install -m644 files/*.py "$lib/files/"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/files"
+  install -m755 bin/helper "$lib/helper"
+  cp -r --no-preserve=ownership shell/quickshell/files "$share/shell/quickshell/"
+  python3 shell/icons.py "$share/shell/quickshell/files/icons"
+  install -Dm755 bin/nexus-files "$pkgdir/usr/bin/nexus-files"
+  install -Dm644 apps/nexus-files.desktop "$pkgdir/usr/share/applications/nexus-files.desktop"
+  install -Dm644 apps/nexus-files.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-files.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

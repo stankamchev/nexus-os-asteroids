@@ -1,0 +1,19 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""nexus-files [FOLDER]: open the Files app, or bring it forward with FOLDER."""
+import json, os, subprocess, sys
+from urllib.parse import quote, unquote_to_bytes, urlsplit
+
+SHELL = "/usr/share/nexus-files/shell/quickshell/files"
+want = ""
+if len(sys.argv) > 1:
+    a = sys.argv[1]
+    if a.startswith("trash:"): want = "trash:"
+    else:
+        p = os.path.abspath(os.fsdecode(unquote_to_bytes(urlsplit(a).path)) if a.startswith("file:") else a)
+        want = quote(os.fsencode(p if os.path.isdir(p) else os.path.dirname(p)), safe="/")
+if subprocess.run(["qs", "ipc", "-p", SHELL, "call", "files", "open", want], capture_output=True).returncode == 0:
+    subprocess.run(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'class:^nexus-files$' })"], capture_output=True)
+    sys.exit()
+os.environ.update(NEXUS_FILES_OPEN=want, QS_APP_ID="nexus-files", QSG_RHI_BACKEND=os.environ.get("NEXUS_FILES_RHI", "vulkan"))
+os.execvp("qs", ["qs", "-p", SHELL])

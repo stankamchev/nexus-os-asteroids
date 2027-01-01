@@ -1,0 +1,3 @@
+#!/bin/bash
+# Run something where the whole computer is read-only, without network; only an empty /tmp can be written.
+exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run ${BOX_RO:+--ro-bind "$BOX_RO" "$BOX_RO"} --unshare-all --die-with-parent --setenv HOME /tmp --unsetenv XDG_DATA_HOME --unsetenv XDG_STATE_HOME --unsetenv XDG_CONFIG_HOME --unsetenv WAYLAND_DISPLAY --setenv PYTHONDONTWRITEBYTECODE 1 --setenv TMPDIR /tmp "$@"
