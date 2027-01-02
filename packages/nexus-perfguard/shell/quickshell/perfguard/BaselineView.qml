@@ -37,10 +37,12 @@ Item {
       width: parent.width; spacing: 7
       Panel {
         width: parent.width; height: 196; title: "\"CORE EQUILIBRIUM\" VECTOR ORBIT & THREAD MATRIX"
-        Emblem { id: orbit; x: 8; y: 29; width: 166; height: 162; score: root.s ? root.s.score : null }
-        Txt { x: 112; y: 31; text: "CPU " + (root.s ? root.s.psi.cpu.some.avg10.toFixed(1) + "%" : ""); font.pixelSize: 9; color: orbit.cpu > 0.3 ? Theme.alarm : Theme.mist }
-        Txt { x: 8; y: 178; text: "I/O " + (root.s ? root.s.psi.io.some.avg10.toFixed(1) + "%" : ""); font.pixelSize: 9; color: orbit.store > 0.3 ? Theme.alarm : Theme.mist }
-        Txt { x: 136; y: 178; text: "HEAT"; font.pixelSize: 9; color: orbit.heat > 0.3 ? Theme.alarm : Theme.mist }
+        Emblem {
+          x: 6; y: 28; width: 172; height: 164; score: root.s ? root.s.score : null
+          cpuText: root.s ? root.s.psi.cpu.some.avg10.toFixed(1) + "%" : ""
+          storeText: root.s ? root.s.psi.io.some.avg10.toFixed(1) + "%" : ""
+          heatText: root.soc ? (root.soc.temp.soc || 0).toFixed(0) + "\u00b0C" : ""
+        }
         Head { x: 186; y: 31; text: "CPU0..CPU7"; font.pixelSize: 11; color: Theme.amber }
         Row {
           x: 186; y: 47; spacing: 4

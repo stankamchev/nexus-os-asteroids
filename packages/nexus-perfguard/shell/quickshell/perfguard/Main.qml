@@ -16,13 +16,7 @@ Item {
   Panel {
     id: header
     x: 10; y: 8; width: parent.width - 20; height: 56
-    Canvas {
-      x: 12; y: 11; width: 34; height: 34
-      onPaint: {
-        const c = getContext("2d"); c.reset(); c.fillStyle = "#D99B4E"
-        c.beginPath(); c.moveTo(17, 1); c.lineTo(33, 33); c.quadraticCurveTo(25, 28, 21.5, 27); c.quadraticCurveTo(22, 19, 17, 19); c.quadraticCurveTo(12, 19, 12.5, 27); c.quadraticCurveTo(9, 28, 1, 33); c.closePath(); c.fill()
-      }
-    }
+    Arch { x: 11; y: 10; width: 36; height: 36 }
     Head { x: 56; y: 8; text: "PERF_GUARD v" + (root.s ? root.s.version : "-") + " // SYS_DIAGNOSTICS"; font.pixelSize: 15 }
     Txt {
       x: 56; y: 31; width: parent.width - 148; font.pixelSize: 10; color: Link.problem ? Theme.alarm : Theme.amber
