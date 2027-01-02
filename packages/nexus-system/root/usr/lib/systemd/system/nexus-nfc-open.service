@@ -8,6 +8,11 @@ After=neard.service
 ExecStart=/usr/lib/nexus/nfc-open
 Restart=on-failure
 RestartSec=5
+ProtectHome=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
 
 [Install]
 WantedBy=multi-user.target

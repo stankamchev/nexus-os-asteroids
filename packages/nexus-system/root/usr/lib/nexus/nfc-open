@@ -105,8 +105,8 @@ def open_uri(uri):
         log("screen is locked or shell did not answer; not opening")
         return
     log(f"opening a tag's link for {user}")
-    subprocess.run(["systemd-run", "--quiet", "--collect", f"--machine={user}@.host",
-                    "--user", "xdg-open", uri], check=False)
+    subprocess.run(["systemd-run", "--quiet", "--collect", "--expand-environment=no",
+                    f"--machine={user}@.host", "--user", "--", "xdg-open", uri], check=False)
 
 
 def on_interfaces_added(_conn, _sender, _path, _iface, _signal, params, _data):

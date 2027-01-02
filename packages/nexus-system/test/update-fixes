@@ -24,11 +24,21 @@ fi
 case $1 in
   -Q)  cat /tmp/installed ;;
   -Qq) awk '{print $1}' /tmp/installed ;;
+  -Qkkq)
+    echo "$2" >> /tmp/qkk
+    if [[ -f /tmp/broken-pkg ]] && grep -qx "$2" /tmp/broken-pkg; then exit 1; fi
+    exit 0 ;;
+  -Dk) exit 0 ;;
   -Qu) ;;
   -U|-R) ;;
 esac
 P
 printf '#!/bin/bash\nexit 0\n' > /tmp/bin/unshare
+printf '#!/bin/bash\necho "config ok"\n' > /tmp/bin/runuser
+printf '#!/bin/bash\necho "quickshell 0.0"\n' > /tmp/bin/quickshell
+printf '#!/bin/bash\nexit 0\n' > /tmp/bin/visudo
+printf '#!/bin/bash\nexit 0\n' > /tmp/bin/sshd
+printf '#!/bin/bash\nexit 0\n' > /tmp/bin/ldd
 chmod 755 /tmp/bin/*
 
 fail() { echo "FAILED: $1 (code=$code) out=[$out]"; [[ -f /tmp/calls ]] && cat /tmp/calls; exit 1; }
@@ -46,17 +56,47 @@ run_u() { : > /tmp/calls; code=0; out=$(bash root/usr/bin/nexus-update "$@" 2>&1
   fi
 )
 
-# Point 5: undo lists packages installed since the last update, and never removes them
+# Point 5: undo lists packages installed since the last update, never removes them,
+# and must not print bogus "missing:" under pipefail when found in only one folder.
+mkdir -p /var/lib/nexus/repo
 printf 'x 1-1\n' > /var/lib/nexus/last-update
 printf 'x 2-1\nmy-app 1-1\n' > /tmp/installed
 : > /var/cache/pacman/pkg/x-1-1-any.pkg.tar.zst
 run_u undo
 [[ $code = 0 ]] || fail "undo with upgraded + added package"
 [[ $out == *"my-app"* ]] || fail "undo must list packages installed since last update"
+[[ $out != *"missing:"* ]] || fail "undo printed bogus missing line when package exists in cache"
 ! grep -q '^-R' /tmp/calls || fail "undo must never run pacman -R on added packages"
 grep -q '^-U /var/cache/pacman/pkg/x-1-1-any.pkg.tar.zst' /tmp/calls || fail "undo must still restore old package"
 
+# Point 5a: undo finds old package in repo only (ignoring .sig in cache) without bogus missing line,
+# and still reports genuinely missing packages.
+rm -f /var/cache/pacman/pkg/* /var/lib/nexus/repo/*
+printf 'y 1-1\nz 1-1\n' > /var/lib/nexus/last-update
+printf 'y 2-1\nz 2-1\n' > /tmp/installed
+: > /var/cache/pacman/pkg/y-1-1-aarch64.pkg.tar.zst.sig
+: > /var/lib/nexus/repo/y-1-1-aarch64.pkg.tar.zst
+: > /var/cache/pacman/pkg/z-1-1-any.pkg.tar.zst.sig
+run_u undo
+[[ $code = 0 ]] || fail "undo with repo-only package + one missing"
+[[ $out != *"missing: y 1-1"* ]] || fail "undo printed bogus missing line for repo-only package"
+[[ $out == *"missing: z 1-1"* ]] || fail "undo must still report genuinely missing package"
+grep -q '^-U /var/lib/nexus/repo/y-1-1-aarch64.pkg.tar.zst' /tmp/calls || fail "undo must restore repo-only package"
+
+# Dynamic checks(): pacman -Qkk runs on all installed nexus-* packages, not a hardcoded subset
+: > /tmp/qkk
+printf 'nexus-shell 1-1\nnexus-perfguard 1-1\nnexus-faultguard 1-1\nother-pkg 1-1\n' > /tmp/installed
+printf 'nexus-perfguard\n' > /tmp/broken-pkg
+run_u checks
+grep -qx 'nexus-shell' /tmp/qkk || fail "checks must verify nexus-shell"
+grep -qx 'nexus-perfguard' /tmp/qkk || fail "checks must dynamically verify nexus-perfguard"
+grep -qx 'nexus-faultguard' /tmp/qkk || fail "checks must dynamically verify nexus-faultguard"
+! grep -qx 'other-pkg' /tmp/qkk || fail "checks must only -Qkk nexus-* packages"
+[[ $out == *"FAIL  nexus-perfguard files changed"* ]] || fail "checks must fail when any nexus-* package has changed files"
+rm -f /tmp/broken-pkg
+
 # Point 5b: undo when ONLY new apps were installed since the last update
+printf 'x 1-1\n' > /var/lib/nexus/last-update
 printf 'x 1-1\nmy-app 1-1\n' > /tmp/installed
 run_u undo
 [[ $code != 0 && $out == *"my-app"* && $out == *"nothing to put back"* ]] || fail "undo with only added packages must list them and do nothing"

@@ -128,7 +128,12 @@ try:
     open_cmds = [c for c in calls if "xdg-open" in c]
     assert ipc_cmds and "--machine=alice@.host" in ipc_cmds[0] and "--user" in ipc_cmds[0] and "--pipe" in ipc_cmds[0], f"bad ipc call: {calls}"
     assert "--any-display" in ipc_cmds[0] and ipc_cmds[0][-5:] == ["-p", "/usr/share/nexus/shell", "call", "nexus", "status"], f"bad ipc args: {ipc_cmds}"
-    assert open_cmds == [["systemd-run", "--quiet", "--collect", "--machine=alice@.host", "--user", "xdg-open", "https://example.com"]], f"bad xdg-open call: {open_cmds}"
+    assert open_cmds == [["systemd-run", "--quiet", "--collect", "--expand-environment=no", "--machine=alice@.host", "--user", "--", "xdg-open", "https://example.com"]], f"bad xdg-open call: {open_cmds}"
+    # URI containing ${HOME} must not expand env vars (needs --expand-environment=no and -- before xdg-open, no -- before URI)
+    nfc.last.update(uri=None, time=0.0); calls.clear()
+    nfc.open_uri("https://example.com/${HOME}")
+    env_open = [c for c in calls if "xdg-open" in c]
+    assert env_open == [["systemd-run", "--quiet", "--collect", "--expand-environment=no", "--machine=alice@.host", "--user", "--", "xdg-open", "https://example.com/${HOME}"]], f"bad env-protected xdg-open call: {env_open}"
     ipc_result.update(rc=0, out='warning\n{"screen":true,"locked":false}\n')
     nfc.last.update(uri=None, time=0.0); calls.clear()
     nfc.open_uri("https://example.com/warn")

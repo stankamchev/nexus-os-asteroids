@@ -27,7 +27,8 @@ pending() { pacman -Qu 2>/dev/null | grep -v '\[ignored\]'; }
 
 # Runs inside the copy, after the update.
 checks() {
-  local bad=0 u h f m p; fail() { say "FAIL  $*"; bad=1; }; ok() { say "ok    $*"; }
+  local bad=0 u h f m p; local -a nexus_pkgs=()
+  fail() { say "FAIL  $*"; bad=1; }; ok() { say "ok    $*"; }
   read -r u h < <(awk -F: '$3 == 1000 { print $1, $6; exit }' /etc/passwd)
   pacman -Dk >/dev/null 2>&1 && ok "package database" || fail "package database"
   m=; for f in /usr/bin/{Hyprland,quickshell,sddm,squeekboard,foot,brave,ModemManager,mmcli,NetworkManager,imsd,rmtfs,tqftpserv,waydroid,wireplumber,pipewire,neard,iio-sensor-proxy,sudo,sshd,bash} /usr/lib/iio-sensor-proxy /usr/lib/systemd/systemd /usr/lib/libcamera*.so.*.* /usr/lib/gstreamer-1.0/libgstlibcamera.so /usr/lib/xdg-desktop-portal-hyprland; do
@@ -40,7 +41,12 @@ checks() {
   visudo -cq && ok "sudo" || fail "sudo"
   mkdir -p /run/sshd; sshd -t 2>/dev/null && ok "ssh" || fail "ssh"
   [[ $(readlink /etc/systemd/system/linux-modules-cleanup.service) == /dev/null && -d /usr/lib/modules/$(uname -r)/kernel ]] && ok "hardware drivers kept" || fail "hardware drivers"
-  for p in nexus-shell nexus-system nexus-device-asteroids nexus-waydroid; do pacman -Qkkq $p >/dev/null 2>&1 || fail "$p files changed"; done
+  mapfile -t nexus_pkgs < <(pacman -Qq 2>/dev/null | grep '^nexus-' || true)
+  if (( ${#nexus_pkgs[@]} )); then
+    for p in "${nexus_pkgs[@]}"; do pacman -Qkkq "$p" >/dev/null 2>&1 || fail "$p files changed"; done
+  else
+    fail "no nexus-* packages installed"
+  fi
   # rmtfs -P would write to the modem's own partitions.
   f=$(cat /etc/systemd/system/nexus-asteroids-rmtfs.service /{usr/lib,etc}/systemd/system/nexus-asteroids-rmtfs.service.d/*.conf /usr/lib/systemd/system/nexus-asteroids-rmtfs.service 2>/dev/null | grep '^ExecStart=.')
   [[ $(readlink /etc/systemd/system/rmtfs.service) == /dev/null && $f == *' -r '* && $f != *' -P'* ]] && ok "modem storage read-only" || fail "modem storage is not read-only"
@@ -91,7 +97,15 @@ case ${1:-} in
     [[ -s $last ]] || die "there is no update to undo"
     alone
     mapfile -t added < <(comm -13 <(awk '{print $1}' "$last" | sort) <(pacman -Qq | sort))
-    mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do ls "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -1 | grep . || say "missing: $n $v" >&2; done)
+    mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do
+      f=
+      for cand in "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.*; do
+        [[ -f $cand && $cand != *.sig ]] || continue
+        f=$cand
+        break
+      done
+      if [[ -n $f ]]; then say "$f"; else say "missing: $n $v" >&2; fi
+    done)
     if (( ${#added[@]} )); then
       say "Installed since the last update (kept, not removed): ${added[*]}"
     fi
