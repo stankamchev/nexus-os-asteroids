@@ -37,9 +37,9 @@ nm=root/usr/lib/NetworkManager/conf.d/51-nexus-privacy.conf
 grep -qx '\[device\]' "$nm" || { echo "FAIL: missing [device] in $nm" >&2; exit 1; }
 grep -qx 'wifi.scan-rand-mac-address=yes' "$nm" || { echo "FAIL: missing wifi.scan-rand-mac-address=yes in $nm" >&2; exit 1; }
 
-# 3. Persistent faillock directory in tmpfiles.d/nexus-system.conf
+# 3. Persistent faillock directory in tmpfiles.d/nexus-system.conf (1777 so unprivileged lock screen can write tally)
 tf=root/usr/lib/tmpfiles.d/nexus-system.conf
-grep -qx 'd /var/lib/faillock 0755 root root -' "$tf" || { echo "FAIL: missing /var/lib/faillock in $tf" >&2; exit 1; }
+grep -qx 'd /var/lib/faillock 1777 root root -' "$tf" || { echo "FAIL: missing 1777 /var/lib/faillock in $tf" >&2; exit 1; }
 
 # 4. nexus-nfc-open.service hardening directives
 unit=root/usr/lib/systemd/system/nexus-nfc-open.service
