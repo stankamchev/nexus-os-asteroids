@@ -123,6 +123,7 @@ python3 -B test/echo-cancel.py
 ! grep -q 'WantedBy=' nexus-asteroids-echo-cancel.service
 grep -q 'ECHO_UNIT = "nexus-asteroids-echo-cancel.service"' asteroids-call-audio
 grep -q 'org.mobian_project.CallAudio' asteroids-call-audio
+python3 -B test/call-audio.py
 grep -q 'ims_link_up' nexus-asteroids-ims-sleep
 
 # Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)
