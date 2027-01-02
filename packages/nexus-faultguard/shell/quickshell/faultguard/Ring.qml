@@ -150,21 +150,21 @@ Item {
   // Inner hub: crisp Arch emblem + count + solved percentage, comfortably inside rHub = 39.5
   Arch {
     x: root.cx - width / 2
-    y: root.cy - 30
+    y: root.cy - 31
     width: 22; height: 22
   }
   Head {
     x: root.cx - width / 2
-    y: root.cy - 5
+    y: root.cy - 7
     text: root.total ? root.total + (root.total > 1 ? " CASES" : " CASE") : "NO CASES"
     font.pixelSize: 13
     color: Theme.gold
   }
   Head {
     x: root.cx - width / 2
-    y: root.cy + 10
+    y: root.cy + 8
     text: root.total ? Math.round(100 * root.solved / root.total) + "% SOLVED" : "ALL QUIET"
-    font.pixelSize: 10
+    font.pixelSize: 11
     color: Theme.amber
   }
 

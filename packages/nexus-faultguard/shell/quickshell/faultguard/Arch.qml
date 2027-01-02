@@ -1,64 +1,21 @@
 import QtQuick
+import QtQuick.Shapes
 
-// Authentic, crisp Arch Linux emblem in Amber Noir gold/amber gradient.
-Canvas {
+// The Arch Linux emblem, lit in amber. Drawn as curves, so it is sharp at every size.
+Item {
+  id: root
   width: 34; height: 34
-  onWidthChanged: requestPaint()
-  onHeightChanged: requestPaint()
-  onPaint: {
-    const c = getContext("2d")
-    c.reset()
-    c.save()
-    c.scale(width / 100, height / 100)
-
-    function trace() {
-      c.beginPath()
-      c.moveTo(50.0, 4.0)
-      // Right outer slope with subtle Arch notch
-      c.bezierCurveTo(54.2, 15.2, 59.8, 28.4, 66.4, 41.5)
-      c.bezierCurveTo(63.0, 39.9, 59.8, 38.7, 56.8, 38.1)
-      c.bezierCurveTo(60.8, 40.8, 64.8, 43.8, 68.8, 47.4)
-      c.bezierCurveTo(77.2, 63.4, 85.8, 79.6, 94.0, 95.0)
-      // Bottom-right foot into central arch cutout
-      c.bezierCurveTo(82.4, 88.2, 72.8, 84.2, 62.4, 82.2)
-      c.bezierCurveTo(63.2, 78.6, 63.4, 74.4, 62.8, 70.2)
-      c.bezierCurveTo(61.8, 60.4, 56.8, 55.2, 50.0, 55.2)
-      c.bezierCurveTo(43.2, 55.2, 38.2, 60.4, 37.2, 70.2)
-      c.bezierCurveTo(36.6, 74.4, 36.8, 78.6, 37.6, 82.2)
-      // Bottom-left foot to sharp wing tip
-      c.bezierCurveTo(27.2, 84.2, 17.6, 88.2, 6.0, 95.0)
-      // Left outer slope with subtle Arch notch
-      c.bezierCurveTo(15.2, 77.6, 24.8, 57.6, 34.4, 37.6)
-      c.bezierCurveTo(37.6, 39.6, 40.8, 41.2, 43.4, 42.0)
-      c.bezierCurveTo(40.2, 39.0, 37.8, 36.0, 36.2, 33.4)
-      c.bezierCurveTo(41.2, 22.8, 45.8, 12.8, 50.0, 4.0)
-      c.closePath()
+  readonly property string outline: "m127.98 12.07c-10.316 25.309-16.543 41.855-28.031 66.41 7.043 7.4609 15.691 16.156 29.734 25.977-15.098-6.207-25.395-12.445-33.094-18.918-14.703 30.68-37.742 74.391-84.492 158.39 36.746-21.219 65.23-34.293 91.773-39.289-1.1406-4.8945-1.7852-10.195-1.7422-15.734l0.042969-1.1719c0.58203-23.551 12.828-41.645 27.336-40.418 14.508 1.2266 25.781 21.316 25.199 44.867-0.10938 4.4219-0.60938 8.6914-1.4805 12.641 26.258 5.1328 54.438 18.18 90.684 39.105-7.1484-13.156-13.527-25.016-19.621-36.316-9.5938-7.4336-19.605-17.117-40.023-27.594 14.035 3.6406 24.082 7.8516 31.914 12.555-61.941-115.32-66.957-130.66-88.199-180.5z"
+  Shape {
+    width: 256; height: 256; scale: root.width / 256; transformOrigin: Item.TopLeft
+    preferredRendererType: Shape.CurveRenderer
+    ShapePath { strokeColor: "#14F0B060"; strokeWidth: 26; fillColor: "transparent"; joinStyle: ShapePath.RoundJoin; PathSvg { path: root.outline } }
+    ShapePath { strokeColor: "#26F0B060"; strokeWidth: 12; fillColor: "transparent"; joinStyle: ShapePath.RoundJoin; PathSvg { path: root.outline } }
+    ShapePath {
+      strokeColor: "transparent"; strokeWidth: -1
+      fillGradient: LinearGradient { x1: 128; y1: 12; x2: 128; y2: 244
+        GradientStop { position: 0; color: "#FBDFA6" } GradientStop { position: 0.45; color: "#E9AF62" } GradientStop { position: 1; color: "#C98636" } }
+      PathSvg { path: root.outline }
     }
-
-    // Tight warm amber halo
-    trace()
-    c.lineJoin = "round"
-    c.lineWidth = 4.2
-    c.strokeStyle = "rgba(217, 155, 78, 0.14)"
-    c.stroke()
-
-    // Warm metallic gold-to-amber vertical gradient fill
-    const g = c.createLinearGradient(50, 4, 50, 95)
-    g.addColorStop(0.0, "#F9E0AA")
-    g.addColorStop(0.46, "#E4A754")
-    g.addColorStop(1.0, "#B8762E")
-    trace()
-    c.fillStyle = g
-    c.fill()
-
-    // Razor-sharp hairline gold rim
-    trace()
-    c.lineJoin = "miter"
-    c.miterLimit = 6
-    c.lineWidth = 1.1
-    c.strokeStyle = "rgba(255, 240, 204, 0.45)"
-    c.stroke()
-
-    c.restore()
   }
 }
