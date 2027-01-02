@@ -47,4 +47,25 @@ for d in ProtectHome=yes PrivateTmp=yes MemoryDenyWriteExecute=yes LockPersonali
   grep -qx "$d" "$unit" || { echo "FAIL: missing $d in $unit" >&2; exit 1; }
 done
 
+# 5. Brave managed hardening policy JSON
+pol=root/etc/brave/policies/managed/nexus-hardening.json
+[ -r "$pol" ] || { echo "FAIL: missing $pol" >&2; exit 1; }
+python3 - "$pol" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1]))
+expected = {
+    "MetricsReportingEnabled": False,
+    "UrlKeyedAnonymizedDataCollectionEnabled": False,
+    "HttpsUpgradesEnabled": True,
+    "DnsOverHttpsMode": "automatic",
+    "WebRtcIPHandlingPolicy": "default_public_interface_only",
+    "BackgroundModeEnabled": False,
+}
+for k, v in expected.items():
+    assert p.get(k) == v, f"policy {k}: expected {v!r}, got {p.get(k)!r}"
+# Must not disable extensions (brave-youtube) or WebGL/Vulkan
+for forbidden in ("ExtensionInstallBlocklist", "Disable3DAPIs", "HardwareAccelerationModeEnabled"):
+    assert forbidden not in p, f"policy must not set {forbidden}"
+PY
+
 echo "nexus-system hardening: ok"

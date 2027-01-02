@@ -1,0 +1,256 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-sandbox: lightweight Bubblewrap + xdg-dbus-proxy sandbox for browsers and apps.
+# Usage: nexus-sandbox --profile <brave|chromium|zen|minimal> [--ro PATH]... [--rw PATH]... -- CMD [ARGS...]
+set -euo pipefail
+
+usage() {
+  printf 'usage: nexus-sandbox --profile <brave|chromium|zen|minimal> [--ro PATH]... [--rw PATH]... -- CMD [ARGS...]\n' >&2
+  exit 2
+}
+
+profile=
+extra_ro=()
+extra_rw=()
+
+while (( $# > 0 )); do
+  case "$1" in
+    --profile)
+      (( $# >= 2 )) || usage
+      profile=$2
+      shift 2 ;;
+    --profile=*)
+      profile=${1#*=}
+      shift ;;
+    --ro)
+      (( $# >= 2 )) || usage
+      extra_ro+=("$2")
+      shift 2 ;;
+    --rw)
+      (( $# >= 2 )) || usage
+      extra_rw+=("$2")
+      shift 2 ;;
+    --)
+      shift
+      break ;;
+    -h|--help)
+      usage ;;
+    *)
+      usage ;;
+  esac
+done
+
+case "$profile" in
+  brave|chromium|zen|minimal) ;;
+  *) usage ;;
+esac
+(( $# >= 1 )) || usage
+
+if [[ ${NEXUS_NO_SANDBOX:-} == 1 ]]; then
+  exec "$@"
+fi
+
+command -v bwrap >/dev/null 2>&1 || {
+  printf 'nexus-sandbox: bubblewrap (bwrap) is not installed\n' >&2
+  exit 127
+}
+
+home_dir=${HOME:?HOME must be set}
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+proxy_dir=
+proxy_pid=
+bwrap_pid=
+cleanup() {
+  exec 3<&- 2>/dev/null || true
+  if [[ -n $proxy_pid ]]; then
+    wait "$proxy_pid" 2>/dev/null || {
+      kill "$proxy_pid" 2>/dev/null || true
+      wait "$proxy_pid" 2>/dev/null || true
+    }
+  fi
+  [[ -n $proxy_dir ]] && rm -rf "$proxy_dir"
+}
+forward_sig() {
+  [[ -n $bwrap_pid ]] && kill -"$1" "$bwrap_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'forward_sig TERM' TERM
+trap 'forward_sig INT' INT
+trap 'forward_sig HUP' HUP
+
+bwrap_args=(
+  --ro-bind /usr /usr
+  --ro-bind /etc /etc
+  --symlink usr/bin /bin
+  --symlink usr/bin /sbin
+  --symlink usr/lib /lib
+  --symlink usr/lib /lib64
+  --dev /dev
+  --proc /proc
+)
+if [[ $profile != minimal ]]; then
+  profile_tmp="$runtime_dir/nexus-sandbox/$profile/tmp"
+  mkdir -p -m 0700 "$runtime_dir/nexus-sandbox" "$runtime_dir/nexus-sandbox/$profile" "$profile_tmp"
+  bwrap_args+=(--bind "$profile_tmp" /tmp)
+else
+  bwrap_args+=(--tmpfs /tmp)
+fi
+bwrap_args+=(
+  --tmpfs /run
+  --tmpfs "$home_dir"
+  --perms 0700 --tmpfs "$runtime_dir"
+  --unshare-pid
+  --unshare-uts
+  --unshare-ipc
+  --die-with-parent
+  --unsetenv HYPRLAND_INSTANCE_SIGNATURE
+  --unsetenv DISPLAY
+  --unsetenv SSH_AUTH_SOCK
+  --setenv XDG_RUNTIME_DIR "$runtime_dir"
+)
+
+if [[ $profile != minimal ]]; then
+  # Wayland display socket
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    if [[ $WAYLAND_DISPLAY == /* ]]; then
+      wl_sock=$WAYLAND_DISPLAY
+    else
+      wl_sock="$runtime_dir/$WAYLAND_DISPLAY"
+    fi
+    if [[ -S $wl_sock ]]; then
+      bwrap_args+=(--bind "$wl_sock" "$wl_sock" --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY")
+    fi
+  fi
+
+  # PipeWire and PulseAudio sockets
+  bwrap_args+=(
+    --bind-try "$runtime_dir/pipewire-0" "$runtime_dir/pipewire-0"
+    --bind-try "$runtime_dir/pulse" "$runtime_dir/pulse"
+  )
+
+  # GPU (/dev/dri) + qcom-iris-decoder hardware video node ONLY (never camera /dev/video*)
+  sys_v4l=${NEXUS_SYS_V4L:-/sys/class/video4linux}
+  dev_root=${NEXUS_DEV_ROOT:-/dev}
+  bwrap_args+=(
+    --dev-bind-try /dev/dri /dev/dri
+    --ro-bind-try /sys/class/drm /sys/class/drm
+    --ro-bind-try "$sys_v4l" /sys/class/video4linux
+    --ro-bind-try /sys/dev/char /sys/dev/char
+    --ro-bind-try /sys/devices /sys/devices
+  )
+  shopt -s nullglob
+  for vfile in "$sys_v4l"/video*/name; do
+    [[ -r $vfile ]] || continue
+    read -r vname < "$vfile" || continue
+    if [[ $vname == qcom-iris-decoder* ]]; then
+      vdir=${vfile%/name}
+      vnode=${vdir##*/}
+      if [[ $vnode =~ ^video[0-9]+$ && -e "$dev_root/$vnode" ]]; then
+        bwrap_args+=(--dev-bind "$dev_root/$vnode" "/dev/$vnode")
+      fi
+    fi
+  done
+  shopt -u nullglob
+
+  # Filtered session D-Bus via xdg-dbus-proxy (fail closed if unavailable)
+  bus_addr=${DBUS_SESSION_BUS_ADDRESS:-}
+  if [[ -z $bus_addr && -S "$runtime_dir/bus" ]]; then
+    bus_addr="unix:path=$runtime_dir/bus"
+  fi
+  if [[ -n $bus_addr ]]; then
+    if command -v xdg-dbus-proxy >/dev/null 2>&1; then
+      proxy_dir=$(mktemp -d "${TMPDIR:-/tmp}/nexus-sandbox.XXXXXX")
+      chmod 700 "$proxy_dir"
+      proxy_sock="$proxy_dir/bus"
+      proxy_opts=(
+        --filter
+        --talk=org.freedesktop.portal.*
+        --talk=org.freedesktop.Notifications
+        --talk=org.freedesktop.ScreenSaver
+        --own=org.mpris.MediaPlayer2.brave.*
+        --own=org.mpris.MediaPlayer2.chromium.*
+      )
+      if [[ $profile == zen ]]; then
+        proxy_opts+=(--own=org.mpris.MediaPlayer2.zen.* --own=org.mpris.MediaPlayer2.firefox.*)
+      fi
+      exec 3< <(exec xdg-dbus-proxy --fd=1 "$bus_addr" "$proxy_sock" "${proxy_opts[@]}")
+      proxy_pid=$!
+      if IFS= read -r -n 1 -t 5 -u 3 _ready && [[ -S $proxy_sock ]]; then
+        bwrap_args+=(
+          --bind "$proxy_sock" "$runtime_dir/bus"
+          --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$runtime_dir/bus"
+        )
+      else
+        printf 'nexus-sandbox: xdg-dbus-proxy failed to start; blocking session D-Bus\n' >&2
+        bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
+        exec 3<&- 2>/dev/null || true
+      fi
+    else
+      printf 'nexus-sandbox: xdg-dbus-proxy not found; blocking session D-Bus\n' >&2
+      bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
+    fi
+  else
+    bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
+  fi
+
+  # Scoped browser profile directories + Downloads
+  case "$profile" in
+    brave)
+      mkdir -p "$home_dir/.config/BraveSoftware" "$home_dir/.cache/BraveSoftware" "$home_dir/Downloads"
+      bwrap_args+=(
+        --bind "$home_dir/.config/BraveSoftware" "$home_dir/.config/BraveSoftware"
+        --bind "$home_dir/.cache/BraveSoftware" "$home_dir/.cache/BraveSoftware"
+        --bind "$home_dir/Downloads" "$home_dir/Downloads"
+        --ro-bind-try "$home_dir/.config/brave-flags.conf" "$home_dir/.config/brave-flags.conf"
+      ) ;;
+    chromium)
+      mkdir -p "$home_dir/.config/chromium" "$home_dir/.cache/chromium" "$home_dir/Downloads"
+      bwrap_args+=(
+        --bind "$home_dir/.config/chromium" "$home_dir/.config/chromium"
+        --bind "$home_dir/.cache/chromium" "$home_dir/.cache/chromium"
+        --bind "$home_dir/Downloads" "$home_dir/Downloads"
+        --ro-bind-try "$home_dir/.config/chromium-flags.conf" "$home_dir/.config/chromium-flags.conf"
+      ) ;;
+    zen)
+      mkdir -p "$home_dir/.zen" "$home_dir/.cache/zen" "$home_dir/Downloads"
+      bwrap_args+=(
+        --bind "$home_dir/.zen" "$home_dir/.zen"
+        --bind "$home_dir/.cache/zen" "$home_dir/.cache/zen"
+        --bind "$home_dir/Downloads" "$home_dir/Downloads"
+      ) ;;
+  esac
+
+  # Read-only fonts, icons, and GTK theme config
+  for ro_dir in \
+    "$home_dir/.config/fontconfig" \
+    "$home_dir/.local/share/fonts" \
+    "$home_dir/.config/gtk-3.0" \
+    "$home_dir/.config/gtk-4.0" \
+    "$home_dir/.local/share/icons" \
+    /var/cache/fontconfig; do
+    bwrap_args+=(--ro-bind-try "$ro_dir" "$ro_dir")
+  done
+else
+  bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv WAYLAND_DISPLAY)
+fi
+
+for p in "${extra_ro[@]}"; do
+  bwrap_args+=(--ro-bind "$p" "$p")
+done
+for p in "${extra_rw[@]}"; do
+  bwrap_args+=(--bind "$p" "$p")
+done
+
+if [[ -z $proxy_pid ]]; then
+  exec bwrap "${bwrap_args[@]}" -- "$@"
+fi
+
+bwrap "${bwrap_args[@]}" -- "$@" <&0 3<&- &
+bwrap_pid=$!
+while :; do
+  rc=0
+  wait "$bwrap_pid" || rc=$?
+  kill -0 "$bwrap_pid" 2>/dev/null || break
+done
+exit "$rc"

@@ -1,0 +1,8 @@
+{
+  "MetricsReportingEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "HttpsUpgradesEnabled": true,
+  "DnsOverHttpsMode": "automatic",
+  "WebRtcIPHandlingPolicy": "default_public_interface_only",
+  "BackgroundModeEnabled": false
+}

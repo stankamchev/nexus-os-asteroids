@@ -1,0 +1,260 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Real bwrap + xdg-dbus-proxy tests for nexus-sandbox on isolated temp dirs & private D-Bus.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [[ "${1:-}" != in-bus ]]; then
+  exec dbus-run-session --config-file=../nexus-shell/test/bus.conf -- bash test/sandbox in-bus
+fi
+
+SB="$PWD/root/usr/bin/nexus-sandbox"
+[ -x "$SB" ] || { echo "FAIL: missing executable $SB" >&2; exit 1; }
+
+t=$(mktemp -d)
+service_pid=
+cleanup() {
+  [[ -n $service_pid ]] && kill "$service_pid" 2>/dev/null || true
+  rm -rf "$t"
+}
+trap cleanup EXIT
+
+export HOME="$t/home"
+export XDG_RUNTIME_DIR="$t/run"
+export TMPDIR="$t/tmp"
+mkdir -p -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"
+
+# Sensitive host traps that must NEVER be visible inside the sandbox
+mkdir -p "$HOME/.ssh" "$HOME/.gnupg" "$HOME/.config/hypr" "$HOME/.config/nexus" \
+         "$HOME/.codex" "$HOME/.gemini" \
+         "$HOME/.local/state/nexus" "$HOME/.local/state/perfguard" "$HOME/.local/state/faultguard" \
+         "$XDG_RUNTIME_DIR/hypr/test-sig" "$XDG_RUNTIME_DIR/quickshell" "$XDG_RUNTIME_DIR/pulse"
+printf 'secret\n' > "$HOME/.ssh/id_ed25519"
+printf 'secret\n' > "$HOME/.gnupg/secring"
+printf 'secret\n' > "$HOME/.config/hypr/hyprland.lua"
+printf 'secret\n' > "$HOME/.config/nexus/token"
+printf '{"secret":1}\n' > "$HOME/.claude.json"
+printf 'secret\n' > "$HOME/.codex/auth"
+printf 'secret\n' > "$HOME/.gemini/key"
+printf 'off\n' > "$HOME/.local/state/nexus/stay-awake"
+printf '1\n' > "$HOME/.local/state/perfguard/p"
+printf '1\n' > "$HOME/.local/state/faultguard/f"
+printf 'x\n' > "$XDG_RUNTIME_DIR/hypr/test-sig/ipc"
+printf 'x\n' > "$XDG_RUNTIME_DIR/quickshell/ipc"
+
+# Allowed profile config file (must be mounted read-only)
+printf '%s\n' '--enable-features=UseOzonePlatform' > "$HOME/.config/brave-flags.conf"
+
+# Mock Wayland, PipeWire, and PulseAudio sockets (real UNIX sockets)
+python3 - "$XDG_RUNTIME_DIR" <<'PY'
+import os, socket, sys
+r = sys.argv[1]
+for name in ("wayland-1", "pipewire-0", "pulse/native"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(os.path.join(r, name))
+    s.close()
+PY
+
+# Mock V4L2 sysfs + dev nodes: one iris decoder (allowed) and one camera (blocked)
+mkdir -p "$t/v4l/video12" "$t/v4l/video0" "$t/dev"
+printf 'qcom-iris-decoder\n' > "$t/v4l/video12/name"
+printf 'qcom-camss\n' > "$t/v4l/video0/name"
+printf 'iris\n' > "$t/dev/video12"
+printf 'cam\n' > "$t/dev/video0"
+
+export WAYLAND_DISPLAY="wayland-1"
+export HYPRLAND_INSTANCE_SIGNATURE="test-sig-secret"
+export DISPLAY=":0"
+export SSH_AUTH_SOCK="$t/ssh-agent.sock"
+export NEXUS_SYS_V4L="$t/v4l"
+export NEXUS_DEV_ROOT="$t/dev"
+
+# Start a private D-Bus service owning one allowed name and one blocked name
+python3 - "$t/dbus-ready" <<'PY' &
+import sys, dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+
+class PingObj(dbus.service.Object):
+    @dbus.service.method("org.nexus.Test", out_signature="s")
+    def Ping(self):
+        return "pong"
+
+n1 = dbus.service.BusName("org.freedesktop.Notifications", bus)
+n2 = dbus.service.BusName("org.nexus.Secret", bus)
+obj = PingObj(bus, "/org/nexus/Test")
+open(sys.argv[1], "w").write("ready\n")
+GLib.MainLoop().run()
+PY
+service_pid=$!
+for _ in $(seq 50); do [[ -f "$t/dbus-ready" ]] && break; sleep 0.05; done
+[[ -f "$t/dbus-ready" ]] || { echo "FAIL: mock dbus service did not start" >&2; exit 1; }
+
+# 1. CLI validation: bad args or missing -- CMD exits 2
+rc=0; "$SB" --profile bogus -- true 2>/dev/null || rc=$?
+[[ $rc -eq 2 ]] || { echo "FAIL: bogus profile exited $rc, expected 2" >&2; exit 1; }
+rc=0; "$SB" --profile brave 2>/dev/null || rc=$?
+[[ $rc -eq 2 ]] || { echo "FAIL: missing command exited $rc, expected 2" >&2; exit 1; }
+rc=0; "$SB" -- true 2>/dev/null || rc=$?
+[[ $rc -eq 2 ]] || { echo "FAIL: missing profile exited $rc, expected 2" >&2; exit 1; }
+
+# 2. Main brave profile checks: isolation, env scrubbing, filtered D-Bus, hardware video, nested userns
+"$SB" --profile brave -- python3 - "$HOME" "$XDG_RUNTIME_DIR" <<'PY'
+import os, subprocess, sys, dbus
+
+home, rdir = sys.argv[1], sys.argv[2]
+
+# Sensitive paths must NOT exist inside the sandbox
+forbidden = [
+    f"{home}/.ssh",
+    f"{home}/.gnupg",
+    f"{home}/.config/hypr",
+    f"{home}/.config/nexus",
+    f"{home}/.claude.json",
+    f"{home}/.codex",
+    f"{home}/.gemini",
+    f"{home}/.local/state/nexus",
+    f"{home}/.local/state/perfguard",
+    f"{home}/.local/state/faultguard",
+    f"{rdir}/hypr",
+    f"{rdir}/quickshell",
+    "/tmp/.X11-unix",
+    "/sys/kernel/debug",
+    "/dev/video0",
+]
+for p in forbidden:
+    assert not os.path.exists(p), f"forbidden path exposed in sandbox: {p}"
+# Host /tmp (where our test harness temp dir lives) must be hidden by profile-scoped /tmp
+assert not os.path.exists(os.path.join(os.path.dirname(home), "dbus-ready")), "host /tmp leaked into sandbox"
+
+# Sensitive env vars must be unset
+for var in ("HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "SSH_AUTH_SOCK"):
+    assert var not in os.environ, f"sensitive env var exposed: {var}"
+
+# Allowed Wayland, PipeWire, PulseAudio sockets
+assert os.environ.get("WAYLAND_DISPLAY") == "wayland-1"
+for sock in (f"{rdir}/wayland-1", f"{rdir}/pipewire-0", f"{rdir}/pulse/native"):
+    assert os.path.exists(sock), f"expected socket missing: {sock}"
+
+# Allowed hardware video decoder node + sysfs, camera blocked above
+assert open("/sys/class/video4linux/video12/name").read().strip() == "qcom-iris-decoder"
+assert open("/dev/video12").read().strip() == "iris"
+
+# Allowed profile dirs: Downloads & BraveSoftware rw, brave-flags.conf ro
+with open(f"{home}/Downloads/test.txt", "w") as f:
+    f.write("dl-ok\n")
+with open(f"{home}/.config/BraveSoftware/pref.txt", "w") as f:
+    f.write("pref-ok\n")
+assert "UseOzonePlatform" in open(f"{home}/.config/brave-flags.conf").read()
+try:
+    with open(f"{home}/.config/brave-flags.conf", "a") as f:
+        f.write("bad\n")
+    raise AssertionError("brave-flags.conf must be read-only")
+except OSError:
+    pass
+
+# Filtered D-Bus: allowed name works, unauthorized name is blocked
+bus = dbus.SessionBus()
+ok_proxy = bus.get_object("org.freedesktop.Notifications", "/org/nexus/Test")
+assert str(ok_proxy.Ping(dbus_interface="org.nexus.Test")) == "pong"
+try:
+    bad_proxy = bus.get_object("org.nexus.Secret", "/org/nexus/Test")
+    bad_proxy.Ping(dbus_interface="org.nexus.Test")
+    raise AssertionError("unauthorized D-Bus name org.nexus.Secret should have been blocked")
+except dbus.DBusException:
+    pass
+
+# Nested user namespace (required by Chromium/Brave internal sandbox)
+r = subprocess.run(["unshare", "-Ur", "true"], capture_output=True)
+assert r.returncode == 0, f"nested unshare -Ur failed: {r.stderr}"
+PY
+
+# Verify writes persisted to host Downloads & BraveSoftware
+[[ "$(cat "$HOME/Downloads/test.txt")" == "dl-ok" ]]
+[[ "$(cat "$HOME/.config/BraveSoftware/pref.txt")" == "pref-ok" ]]
+
+# 3. Single-instance Chromium-style SingletonSocket symlink into profile-scoped /tmp
+mkdir -p "$HOME/.config/BraveSoftware/Brave-Browser"
+sock_link="$HOME/.config/BraveSoftware/Brave-Browser/SingletonSocket"
+sock_ready="$HOME/.config/BraveSoftware/sock-ready"
+"$SB" --profile brave -- python3 - "$sock_link" "$sock_ready" <<'PY' &
+import os, socket, sys
+link, ready = sys.argv[1], sys.argv[2]
+target_dir = "/tmp/org.chromium.test"
+os.makedirs(target_dir, mode=0o700, exist_ok=True)
+target = os.path.join(target_dir, "SingletonSocket")
+for p in (target, link):
+    if os.path.lexists(p):
+        os.unlink(p)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(target)
+s.listen(1)
+os.symlink(target, link)
+open(ready, "w").write("1")
+c, _ = s.accept()
+c.sendall(b"singleton-ok")
+c.close()
+s.close()
+PY
+srv_sb_pid=$!
+for _ in $(seq 50); do [[ -f "$sock_ready" ]] && break; sleep 0.05; done
+[[ -f "$sock_ready" ]] || { echo "FAIL: SingletonSocket server did not start" >&2; exit 1; }
+got=$("$SB" --profile brave -- python3 - "$sock_link" <<'PY'
+import os, socket, sys
+link = sys.argv[1]
+assert os.path.islink(link) and os.readlink(link) == "/tmp/org.chromium.test/SingletonSocket"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(link)
+print(s.recv(32).decode())
+s.close()
+PY
+)
+wait "$srv_sb_pid"
+[[ "$got" == "singleton-ok" ]] || { echo "FAIL: SingletonSocket symlink cross-sandbox failed: $got" >&2; exit 1; }
+# Cross-profile /tmp isolation: chromium and minimal must NOT see brave's /tmp
+"$SB" --profile chromium -- bash -c '[[ ! -e /tmp/org.chromium.test ]]'
+"$SB" --profile minimal -- bash -c '[[ ! -e /tmp/org.chromium.test ]]; touch /tmp/ephemeral-only'
+"$SB" --profile minimal -- bash -c '[[ ! -e /tmp/ephemeral-only ]]'
+
+# 4. Fail-closed when xdg-dbus-proxy is missing (must NOT expose raw session bus)
+mkdir -p "$t/nobus-bin"
+for cmd in bwrap bash sh mktemp chmod mkdir rm env cat test; do
+  p=$(command -v "$cmd" || true)
+  [[ -n $p ]] && ln -sf "$p" "$t/nobus-bin/$cmd"
+done
+err=$(PATH="$t/nobus-bin" "$SB" --profile brave -- /usr/bin/bash -c '
+  [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]] || exit 11
+  [[ ! -e "$XDG_RUNTIME_DIR/bus" ]] || exit 12
+' 2>&1)
+[[ "$err" == *"xdg-dbus-proxy"* ]] || { echo "FAIL: expected warning when xdg-dbus-proxy missing, got: $err" >&2; exit 1; }
+
+# 5. Minimal profile + --ro / --rw + NEXUS_NO_SANDBOX escape hatch
+mkdir -p "$t/extra-ro" "$t/extra-rw"
+printf 'ro-val\n' > "$t/extra-ro/f"
+"$SB" --profile minimal --ro "$t/extra-ro" --rw "$t/extra-rw" -- bash -c '
+  [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]
+  [[ ! -e "$HOME/.ssh" ]]
+  [[ ! -e "$XDG_RUNTIME_DIR/wayland-1" ]]
+  [[ "$(cat "'"$t/extra-ro/f"'")" == "ro-val" ]]
+  ! touch "'"$t/extra-ro/w"'" 2>/dev/null
+  echo rw-ok > "'"$t/extra-rw/out"'"
+'
+[[ "$(cat "$t/extra-rw/out")" == "rw-ok" ]]
+[[ "$(NEXUS_NO_SANDBOX=1 "$SB" --profile brave -- echo bypass-ok)" == "bypass-ok" ]]
+
+# 5b. Exit code propagation when xdg-dbus-proxy is active
+rc=0; "$SB" --profile brave -- bash -c 'exit 42' || rc=$?
+[[ $rc -eq 42 ]] || { echo "FAIL: exit code propagation returned $rc, expected 42" >&2; exit 1; }
+
+# 6. Zero leaked temp proxy dirs or xdg-dbus-proxy processes in our TMPDIR
+leftover=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 2>/dev/null || true)
+[[ -z "$leftover" ]] || { echo "FAIL: leaked temp dirs in TMPDIR: $leftover" >&2; exit 1; }
+for cmdline in /proc/[0-9]*/cmdline; do
+  if { tr '\0' ' ' < "$cmdline"; } 2>/dev/null | grep -qF "$TMPDIR/nexus-sandbox."; then
+    echo "FAIL: leaked xdg-dbus-proxy process: $cmdline" >&2
+    exit 1
+  fi
+done
+
+echo "nexus-sandbox tests passed"
