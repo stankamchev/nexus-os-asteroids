@@ -105,6 +105,14 @@ Singleton {
   function ask(text) { if (agentKnown && agent === "") needAgent(); else run(["nexus-agent", text]) }
   function toggleVoice() { run(["voxtype", "record", "toggle"]); voiceSoon.restart() }
   function home() { Hyprland.dispatch("hl.dsp.focus({ workspace = '1' })") }
+  // One open screen to the left (-1) or right (1), and around at the ends. Hyprland
+  // forgets an empty workspace 1, but home always counts.
+  function stepWorkspace(dir) {
+    const ids = [...new Set([1, ...Hyprland.workspaces.values.map(w => w.id).filter(i => i > 0)])].sort((a, b) => a - b)
+    const now = Hyprland.focusedWorkspace, at = Math.max(0, ids.indexOf(now ? now.id : 1))
+    const target = ids[(at + dir + ids.length) % ids.length]
+    if (ids.length > 1) Hyprland.dispatch("hl.dsp.focus({ workspace = '" + target + "' })")
+  }
   function launch(entry) {
     // Every app gets a workspace of its own; workspace 1 stays the home screen.
     Hyprland.dispatch("hl.dsp.focus({ workspace = 'emptynm' })")
