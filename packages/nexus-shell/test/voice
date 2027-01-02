@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The Essential Key from nexus-key to voxtype: voice() and openAgent(), cut out of shell.qml,
+# with the real agent screen and real calls into a running shell. No display, no microphone.
+set -eu
+cd "$(dirname "$0")/.."
+t=$(mktemp -d); trap 'kill ${shell:-} 2>/dev/null || true; rm -rf "$t"' EXIT
+mkdir -p "$t"/{bin,run/voxtype,sys/nexus-alarm}; chmod 700 "$t/run"; : > "$t/calls"; echo idle > "$t/run/voxtype/state"
+cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"; real=$t/real.qml; mv "$t/shell/shell.qml" "$real"
+printf 'import QtQuick\nItem { readonly property real level: 0.6 }\n' > "$t/shell/MicLevel.qml"
+fake() { { echo '#!/bin/sh'; echo "t=$t"; cat; } > "$t/bin/$1"; chmod +x "$t/bin/$1"; }
+fake nexus-state <<< 'echo "can=$(cat $t/can 2>/dev/null)"; echo mic=on'
+fake nexus-agent <<< '[ "$1" != --which ] || cat $t/agent 2>/dev/null'
+fake nexus-calls <<< 'exec sleep 60'
+fake voxtype <<< 'echo "voxtype $*" >> $t/calls; s=$t/run/voxtype/state; [ "$(cat $s)" = recording ] && echo idle > $s || echo recording > $s'
+fake nexus-ipc <<< 'exec qs ipc -p $t/shell/shell.qml call nexus "$@"'
+voice=$(sed -n '/^    function voice(): void {$/,/^    }$/p' "$real")
+functions=$(grep -E '^  function (closeAll|openAgent)\(' "$real")
+focus=$(grep -E '^  function focusInput\(' "$t/shell/Agent.qml" || true)
+[ -n "$voice" ] && [ -n "$focus" ] || { echo "FAIL: voice: not found in the shell"; exit 1; }
+cat > "$t/shell/shell.qml" <<X
+import QtQuick
+import Quickshell
+import Quickshell.Io
+ShellRoot {
+  id: root
+$functions
+  property int closed: 0
+  component Sheet: QtObject { property bool open: false; property string page; function close() { open = false; page = "" } }
+  Sheet { id: detail } Sheet { id: shade } Sheet { id: launcher } Sheet { id: recents } Sheet { id: power }
+  FloatingWindow {
+    implicitWidth: 405; implicitHeight: 897
+    Item {
+      id: agent
+      property bool open: false
+      onOpenChanged: if (!open) root.closed++
+$focus
+      anchors.fill: parent
+      AgentView { id: view; anchors.fill: parent; live: agent.open }
+      TextInput { id: other }
+    }
+  }
+  IpcHandler {
+    target: "nexus"
+$voice
+  }
+  IpcHandler {
+    target: "test"
+    function state(): string { return [agent.open ? "open" : "shut", agent.open && view.input.activeFocus ? "typing" : "-", Sys.listening ? "listening" : "-", detail.page || "-", shade.open ? "shade" : "-", root.closed].join(" ") }
+    function ready(): string { return (Sys.agentKnown ? Sys.agent || "none" : "?") + " " + Sys.canDo }
+    function locked(on: bool): void { Sys.locked = on }
+    function leave(): void { root.closeAll(); root.closed = 0 }
+    function shade(): void { shade.open = true }
+    function alarm(): string { return Alarms.up ? "up" : "down" }
+    function call(on: bool): void { Calls.calls = on ? [{ id: 1, state: "active" }] : [] }
+    function elsewhere(): void { other.forceActiveFocus() }
+  }
+}
+X
+export PATH=$t/bin:/usr/bin HOME=$t XDG_RUNTIME_DIR=$t/run XDG_STATE_HOME=$t/state XDG_CONFIG_HOME=$t/config NEXUS_RUN=$t/sys NEXUS_SHARE=$PWD/assets QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software T=$t
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE NEXUS_TEST
+ask() { qs ipc -p "$t/shell/shell.qml" call test "$@" 2>&1; }
+fail() { echo "FAIL: voice: $*"; echo "--- calls"; cat "$t/calls"; grep -aE 'Error|ERROR' "$t/log" | head; exit 1; }
+start() { # the phone's own orders (or ""), the active agent (or "")
+  echo "$1" > "$t/can"; printf '%s' "$2" > "$t/agent"; : > "$t/calls"; echo idle > "$t/run/voxtype/state"
+  dbus-run-session --config-file=test/bus.conf -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS exec timeout 30 qs -p "$T/shell/shell.qml"' >"$t/log" 2>&1 & shell=$!
+  wait_for ready "${2:-none} $([ -n "$1" ] && echo true || echo false)"
+}
+stop() { kill "$shell" 2>/dev/null || true; qs kill -p "$t/shell/shell.qml" >/dev/null 2>&1 || true; wait "$shell" 2>/dev/null || true; }
+wait_for() { local i got; for i in {1..60}; do got=$(ask "$1") || true; [ "$got" != "$2" ] || return 0; sleep 0.1; done; fail "${3:-start}: wanted [$2], got [$got]"; }
+press() { bash bin/nexus-key assist || fail "nexus-key assist"; }
+calls() { local i; for i in {1..30}; do [ "$(grep -c '^voxtype record toggle$' "$t/calls")" != "$1" ] || break; sleep 0.1; done; [ "$(grep -c . "$t/calls")" = "$1" ] || fail "$2: voxtype must be called $1 times"; }
+
+start do claude
+ask shade; press; wait_for state "open typing listening - - 0" "a press opens the agent and listens"; calls 1 "first press"
+ask elsewhere; press; wait_for state "open typing - - - 0" "a second press stops listening, and the screen stays"; calls 2 "second press"
+press; wait_for state "open typing listening - - 0" "and again"; press; calls 4 "fourth press"
+ask leave; ask locked true; press; sleep 0.5; wait_for state "shut - - - - 0" "locked: nothing"; calls 4 "locked"
+echo '{"id":1,"at":1,"kind":"timer","name":""}' > "$t/sys/nexus-alarm/new"; mv "$t/sys/nexus-alarm/new" "$t/sys/nexus-alarm/ringing.json"
+ask locked false; wait_for alarm up "the alarm"; press; sleep 0.3; wait_for state "shut - - - - 0" "an alarm covers the screen: nothing"; calls 4 "alarm"
+rm "$t/sys/nexus-alarm/ringing.json"; wait_for alarm down "the alarm is over"
+ask call true; press; sleep 0.3; wait_for state "shut - - - - 0" "a call covers the screen: nothing"; calls 4 "call"
+ask call false; press; wait_for state "open typing listening - - 0" "after the call"; calls 5 "after the call"
+ask call true; press; wait_for state "open typing - - - 0" "a call comes while listening: a press still stops it"; calls 6 "stop in a call"
+stop
+start do ""
+press; wait_for state "open typing listening - - 0" "simple orders need no agent"; calls 1 "no agent"
+stop
+start "" ""
+press; wait_for state "shut - - agent - 0" "nothing to talk to: the setup opens"; sleep 0.3; calls 0 "nothing to talk to"
+stop; shell=
+! grep -aqE 'TypeError|ReferenceError' "$t/log" || fail "errors"
+echo "voice: ok"

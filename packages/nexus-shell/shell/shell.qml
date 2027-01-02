@@ -59,6 +59,13 @@ ShellRoot {
     function wake(): void { root.wake() }
     function home(): void { if (!Sys.locked) { root.closeAll(); Sys.home() } }
     function agent(): void { const o = agent.open; root.closeAll(); if (!o && !Sys.locked) root.openAgent() }
+    // The Essential Key: the same as the microphone on the home screen, and once more to stop.
+    // Nothing new starts behind an alarm or a call, which cover the screen.
+    function voice(): void {
+      if (Sys.locked || !Sys.listening && (Alarms.up || Calls.shown && !Calls.hidden)) return
+      if (!agent.open) root.openAgent()
+      if (Sys.agent !== "" || Sys.canDo) { agent.focusInput(); Sys.toggleVoice() }
+    }
     function launcher(): void { const o = launcher.open; root.closeAll(); launcher.open = !o && !Sys.locked }
     function recents(): void { const o = recents.open; root.closeAll(); recents.open = !o && !Sys.locked }
     function shade(): void { const o = shade.open; root.closeAll(); shade.open = !o && !Sys.locked }
