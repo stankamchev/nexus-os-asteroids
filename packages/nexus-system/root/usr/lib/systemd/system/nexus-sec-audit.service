@@ -10,7 +10,9 @@ TimeoutStartSec=20min
 Nice=15
 CPUWeight=10
 IOSchedulingClass=idle
-MemoryMax=128M
+# Checking a large journal alone takes about 100 MB
+MemoryHigh=128M
+MemoryMax=256M
 StateDirectory=nexus-sec-audit
 StateDirectoryMode=0750
 LogsDirectory=nexus-sec-audit

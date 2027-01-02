@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = f"{HERE}/root/usr/bin/nexus-sec-audit"
 UNITS = f"{HERE}/root/usr/lib/systemd/system"
-PULSE = f"{HERE}/root/usr/lib/pipewire/pipewire-pulse.conf.d/50-nexus-hardening.conf"
+PULSE = f"{HERE}/root/usr/share/pipewire/pipewire-pulse.conf.d/50-nexus-hardening.conf"
 
 FAKE = r'''#!/usr/bin/bash
 t=${0%/bin/*}; me=${0##*/}
@@ -243,6 +243,12 @@ class Checks(Phone):
         self.start("--offline")
         self.assertRegex(self.out, r"Not checked: .*package_integrity \(error\)")
 
+    def test_output_without_a_last_line_end(self):
+        bad = "warning: sudo: /usr/bin/sudo (Size mismatch)"
+        self.reply("pacman -Qkk", "sudo: 2 total files, 1 altered file", 1, bad)
+        self.reply("journalctl", "FAIL: /a/system@1.journal~ (Bad message)", 1, "FAIL: /a/system.journal (Bad message)")
+        self.assertEqual(self.warnings(), {"package_integrity:sudo:/usr/bin/sudo": "high", "journal_verify:corrupt": "warn"})
+
     # sockets
     def test_sockets(self):
         self.reply("ss", "".join(f"{x}\n" for x in (
@@ -443,14 +449,21 @@ class Checks(Phone):
         self.issues([
             issue(name="AVG-1"), issue(name="AVG-2", severity="Critical", fixed="3.0.1-1"),
             issue(name="AVG-3", fixed="3.0.0-1"), issue(name="AVG-4", fixed="2.9-1"), issue(name="AVG-5", fixed="1:1.0-1"),
-            issue(name="AVG-6", severity="Medium"), issue(name="AVG-7", status="Fixed"), issue(name="AVG-8", status="Not affected"),
+            issue(name="AVG-11", status="Fixed", fixed="3.0.1-1"), issue(name="AVG-12", status="Fixed", fixed=None), issue(name="AVG-13", status="Fixed", fixed="-x"),
+            issue(name="AVG-14", status="Testing", fixed="3.0.1-1"), issue(name="AVG-15", status="Testing"), issue(name="AVG-16", fixed="-x"),
+            issue(name="AVG-17", status="Fixed", fixed="3.0.1-1", severity="Medium"), issue(name="AVG-18", status="Unknown"),
+            issue(name="AVG-6", severity="Medium"), issue(name="AVG-7", status="Fixed", fixed="3.0.0-1"), issue(name="AVG-8", status="Not affected"),
             issue(name="AVG-9", packages=["firefox"]), issue(name="AVG-10", packages=["firefox", "vim"]), "nonsense", {"status": "Vulnerable"}])
-        self.assertEqual(self.cve(), ("ok", {"AVG-1": "warn", "AVG-2": "high", "AVG-5": "warn", "AVG-10": "warn"}))
+        self.assertEqual(self.cve(), ("ok", {"AVG-1": "warn", "AVG-2": "high", "AVG-5": "warn", "AVG-10": "warn",
+                                            "AVG-11": "warn", "AVG-14": "warn", "AVG-15": "warn", "AVG-16": "warn"}))
         found = {f["id"]: f for f in self.report["findings"]}
         self.assertIn("CVE-2026-1234", found["online_cve:AVG-1"]["detail"])
         self.assertIn("3.0.1-1", found["online_cve:AVG-2"]["detail"])
         self.assertIn("Arch Linux ARM", found["online_cve:AVG-1"]["detail"])
         self.assertEqual(found["online_cve:AVG-10"]["title"], "Known weakness in vim")
+        for version in ("3.0.1-1", "3.0.2-1"):  # with the repair, only those without one are left
+            self.reply("pacman -Q", PACKAGES.replace("3.0.0-1", version))
+            self.assertEqual(set(self.cve()[1]), {"AVG-1", "AVG-5", "AVG-10", "AVG-15", "AVG-16"})
 
     def test_cve_only_on_free_wifi(self):
         self.issues([issue()])
@@ -465,8 +478,12 @@ class Checks(Phone):
                 self.reply(key, value)
                 self.assertEqual(self.cve(), ("skipped_network", {}))
                 self.say[key] = old
-        self.reply("nmcli -g connection.metered", "", 1)
-        self.assertEqual(self.cve()[0], "skipped_network")
+        for key in ("nmcli -g connection.metered", "nmcli -g GENERAL.METERED"):  # no answer is no yes
+            old = self.say[key]
+            self.reply(key, "", 1)
+            self.assertEqual(self.cve()[0], "skipped_network")
+            self.say[key] = old
+        self.assertEqual(self.cve()[0], "ok")
         os.unlink(f"{self.t}/bin/nmcli")
         self.assertEqual(self.cve()[0], "skipped_network")
 
@@ -682,10 +699,10 @@ class Parts(unittest.TestCase):
             with open(f"{UNITS}/{name}") as f:
                 return [x.strip() for x in f if x.strip() and x[0] not in "#["]
         timer, service = settings("nexus-sec-audit.timer"), settings("nexus-sec-audit.service")
-        for x in ("OnCalendar=daily", "RandomizedDelaySec=30m", "Persistent=false", "WakeSystem=false", "WantedBy=timers.target"):
+        for x in ("OnCalendar=*-*-* 00/4:00:00", "RandomizedDelaySec=15m", "Persistent=false", "WakeSystem=false", "WantedBy=timers.target"):
             self.assertIn(x, timer)
         for x in ("Type=oneshot", "ConditionACPower=true", "ExecStart=/usr/bin/python3 -I /usr/bin/nexus-sec-audit --if-charging --max-age 82800",
-                  "Nice=15", "CPUWeight=10", "IOSchedulingClass=idle", "MemoryMax=128M", "StateDirectory=nexus-sec-audit", "LogsDirectory=nexus-sec-audit",
+                  "Nice=15", "CPUWeight=10", "IOSchedulingClass=idle", "MemoryHigh=128M", "MemoryMax=256M", "StateDirectory=nexus-sec-audit", "LogsDirectory=nexus-sec-audit",
                   "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=yes", "ProtectClock=yes", "ProtectHostname=yes",
                   "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes"):
             self.assertIn(x, service)
@@ -714,6 +731,12 @@ class Parts(unittest.TestCase):
         root = f"{HERE}/root"
         for p in (TOOL, PULSE, f"{UNITS}/nexus-sec-audit.service", f"{UNITS}/nexus-sec-audit.timer"):
             self.assertEqual([x for x in files.one(p[len(root):], root=root, repair=False) if x[0] == "FAIL"], [], p)
+
+    def test_the_sound_setting_lies_where_pipewire_reads_it(self):
+        # PipeWire reads /usr/share, /etc and the home folder, never /usr/lib
+        self.assertEqual(PULSE[len(HERE):], "/root/usr/share/pipewire/pipewire-pulse.conf.d/50-nexus-hardening.conf")
+        self.assertFalse(os.path.exists(f"{HERE}/root/usr/lib/pipewire"))
+        self.assertTrue(os.path.isfile(PULSE))
 
     @unittest.skipUnless(shutil.which("spa-json-dump"), "no spa-json-dump")
     def test_programs_may_not_load_sound_modules(self):

@@ -3,8 +3,9 @@
 Description=Daily security check while charging
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=30m
+# Often enough to find it on the charger; the service itself runs once a day at most
+OnCalendar=*-*-* 00/4:00:00
+RandomizedDelaySec=15m
 # Never wake the phone for it, and never catch up after a start
 Persistent=false
 WakeSystem=false

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """nexus-sec-audit: a small security check of the phone. It reads, and changes nothing.
 
-nexus-sec-audit.timer starts it once a day while the phone charges. Reports are in
+nexus-sec-audit.timer looks every four hours and starts it at most once a day, while the phone charges. Reports are in
 /var/log/nexus-sec-audit (latest.txt, latest.json, seven dated ones). They hold no
 addresses, network names, user names or window titles. A notification comes only
 for a warning that was not there before.
@@ -152,7 +152,7 @@ def package_integrity(a):
         return {"status": "ok", "packages": 0}
     code, out, err = run("pacman", "-Qkk", *names, timeout=300)
     bad, unreadable = {}, 0
-    for line in (out + err).splitlines():
+    for line in out.splitlines() + err.splitlines():
         if m := re.fullmatch(r"(\S+): no mtree file", line.strip()):
             a.find(me, "warn", f"{m[1]}:unknown", f"{m[1]} cannot be checked", "Its list of files is missing from the package database.")
         m = re.fullmatch(r"(warning|backup file): (\S+): (/.+) \(([^()]+)\)", line.strip())
@@ -328,7 +328,7 @@ def journal_verify(a):
     me = "journal_verify"
     for _ in range(2):  # a journal that is being written may fail once
         code, out, err = run("journalctl", "--verify", "--quiet", timeout=300)
-        lines = (out + err).splitlines()
+        lines = out.splitlines() + err.splitlines()
         # Names ending in ~ were put aside by journald itself after a hard power-off.
         failed = [x for x in lines if re.search(r"FAIL:|corruption detected", x) and not re.search(r"\.journal~(?![\w.])", x)]
         if not code or not failed:
@@ -355,7 +355,8 @@ def on_free_wifi():
         if code or out.strip().lower() in ("yes", "1", "3"):
             continue
         # NetworkManager's own guess, for the hotspot of another phone
-        if not run("nmcli", "-g", "GENERAL.METERED", "device", "show", x[0], timeout=10)[1].startswith("yes"):
+        code, out, _ = run("nmcli", "-g", "GENERAL.METERED", "device", "show", x[0], timeout=10)
+        if code == 0 and not out.strip().lower().startswith("yes"):
             return True
     return False
 
@@ -400,15 +401,17 @@ def online_cve(a, offline=False):
         return {"status": "fetch_error"}
     hits = 0
     for x in issues:
-        if not isinstance(x, dict) or x.get("status") != "Vulnerable" or x.get("severity") not in ("High", "Critical"):
+        if not isinstance(x, dict) or x.get("status") not in ("Vulnerable", "Testing", "Fixed") or x.get("severity") not in ("High", "Critical"):
             continue
         fixed, names = x.get("fixed"), x.get("packages")
         names = [p for p in names if isinstance(p, str) and p in packages] if isinstance(names, list) else []
-        if fixed is not None:
-            if not isinstance(fixed, str) or not re.fullmatch(r"\w[\w.:+~-]*", fixed):
-                fixed = None  # not a version: better one warning too many
-            else:
-                names = [p for p in names if int(run("vercmp", packages[p], fixed)[1]) < 0]
+        if isinstance(fixed, str) and re.fullmatch(r"\w[\w.:+~-]*", fixed):
+            # "Fixed" means fixed in Arch: this phone may still have the older version.
+            names = [p for p in names if int(run("vercmp", packages[p], fixed)[1]) < 0]
+        elif x["status"] == "Fixed":
+            continue  # nobody says since when
+        else:
+            fixed = None
         if not names:
             continue
         hits += 1
