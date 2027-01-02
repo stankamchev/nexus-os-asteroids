@@ -7,9 +7,7 @@ arch=(any)
 license=(MIT)
 depends=(nexus-shell nexus-check bash python python-gobject glib2 sudo polkit zram-generator power-profiles-daemon neard xdg-utils
          xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal-gnome gnome-keyring
-         pipewire-pulse pipewire-alsa pacman file networkmanager loupe)
-optdepends=('bubblewrap: sandboxing browsers and web apps with nexus-sandbox'
-            'xdg-dbus-proxy: filtered session D-Bus access inside nexus-sandbox')
+         pipewire-pulse pipewire-alsa pacman file networkmanager loupe bubblewrap xdg-dbus-proxy)
 backup=(etc/sudoers.d/20-nexus etc/xdg/hyprland-mimeapps.list)
 options=(!strip !debug)
 

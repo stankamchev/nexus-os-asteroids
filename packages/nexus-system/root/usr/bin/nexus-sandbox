@@ -58,22 +58,82 @@ command -v bwrap >/dev/null 2>&1 || {
 home_dir=${HOME:?HOME must be set}
 runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
-proxy_dir=
+host_tmp=/tmp
+if [[ -n ${TMPDIR:-} && -d $TMPDIR && -w $TMPDIR ]]; then
+  host_tmp=$TMPDIR
+elif [[ -d $runtime_dir && -w $runtime_dir ]]; then
+  host_tmp=$runtime_dir
+fi
+
+# Prevent mixed sandboxed + unsandboxed access to the same Chromium/Brave profile,
+# which would corrupt its SQLite databases.
+check_mixed_singleton() {
+  local dir=$1 ptmp=$2 lock_target sock_target pid sock_in_sandbox=0
+  [[ -L "$dir/SingletonLock" && -L "$dir/SingletonSocket" ]] || return 0
+  lock_target=$(readlink "$dir/SingletonLock" 2>/dev/null || true)
+  sock_target=$(readlink "$dir/SingletonSocket" 2>/dev/null || true)
+  pid=${lock_target##*-}
+  [[ $pid =~ ^[0-9]+$ ]] || return 0
+  if [[ $sock_target == /tmp/* && -S "$ptmp/${sock_target#/tmp/}" ]]; then
+    sock_in_sandbox=1
+  fi
+  if (( ! sock_in_sandbox )) && [[ $sock_target == /* && -S "$sock_target" ]]; then
+    if kill -0 "$pid" 2>/dev/null || [[ -d "/proc/$pid" ]]; then
+      printf 'nexus-sandbox: an unsandboxed %s instance (pid %s) is already using %s; close it first to avoid profile corruption\n' "$profile" "$pid" "$dir" >&2
+      exit 75
+    fi
+  fi
+}
+
+profile_tmp=
+if [[ $profile != minimal ]]; then
+  profile_tmp="$runtime_dir/nexus-sandbox/$profile/tmp"
+  mkdir -p -m 0700 "$runtime_dir/nexus-sandbox" "$runtime_dir/nexus-sandbox/$profile" "$profile_tmp"
+  if [[ $profile == brave || $profile == chromium ]]; then
+    if [[ $profile == brave ]]; then
+      check_mixed_singleton "$home_dir/.config/BraveSoftware/Brave-Browser" "$profile_tmp"
+      check_mixed_singleton "$home_dir/.config/BraveSoftware" "$profile_tmp"
+    else
+      check_mixed_singleton "$home_dir/.config/chromium" "$profile_tmp"
+    fi
+    for arg in "$@"; do
+      if [[ $arg == --user-data-dir=* ]]; then
+        check_mixed_singleton "${arg#--user-data-dir=}" "$profile_tmp"
+      fi
+    done
+  fi
+fi
+
+work_dir=$(mktemp -d "$host_tmp/nexus-sandbox.XXXXXX")
+chmod 700 "$work_dir"
 proxy_pid=
 bwrap_pid=
+info_child=
+
 cleanup() {
   exec 3<&- 2>/dev/null || true
+  exec 4<&- 4>&- 2>/dev/null || true
   if [[ -n $proxy_pid ]]; then
     wait "$proxy_pid" 2>/dev/null || {
       kill "$proxy_pid" 2>/dev/null || true
       wait "$proxy_pid" 2>/dev/null || true
     }
   fi
-  [[ -n $proxy_dir ]] && rm -rf "$proxy_dir"
+  [[ -n $work_dir ]] && rm -rf "$work_dir"
 }
+
 forward_sig() {
-  [[ -n $bwrap_pid ]] && kill -"$1" "$bwrap_pid" 2>/dev/null || true
+  local sig=$1 target=
+  if [[ -n $info_child && -r "/proc/$info_child/task/$info_child/children" ]]; then
+    read -r target _ < "/proc/$info_child/task/$info_child/children" || true
+  fi
+  if [[ -n $target ]]; then
+    kill -"$sig" "$target" 2>/dev/null || true
+  elif [[ -n $bwrap_pid ]]; then
+    kill -"$sig" "$bwrap_pid" 2>/dev/null || true
+  fi
 }
+
 trap cleanup EXIT
 trap 'forward_sig TERM' TERM
 trap 'forward_sig INT' INT
@@ -82,6 +142,7 @@ trap 'forward_sig HUP' HUP
 bwrap_args=(
   --ro-bind /usr /usr
   --ro-bind /etc /etc
+  --ro-bind-try /opt /opt
   --symlink usr/bin /bin
   --symlink usr/bin /sbin
   --symlink usr/lib /lib
@@ -89,26 +150,44 @@ bwrap_args=(
   --dev /dev
   --proc /proc
 )
-if [[ $profile != minimal ]]; then
-  profile_tmp="$runtime_dir/nexus-sandbox/$profile/tmp"
-  mkdir -p -m 0700 "$runtime_dir/nexus-sandbox" "$runtime_dir/nexus-sandbox/$profile" "$profile_tmp"
+if [[ -n $profile_tmp ]]; then
   bwrap_args+=(--bind "$profile_tmp" /tmp)
 else
   bwrap_args+=(--tmpfs /tmp)
 fi
 bwrap_args+=(
   --tmpfs /run
+  --ro-bind-try /run/systemd/resolve /run/systemd/resolve
+)
+if [[ -L /etc/resolv.conf ]]; then
+  resolv_target=$(readlink -f /etc/resolv.conf 2>/dev/null || true)
+  if [[ -n $resolv_target && $resolv_target == /run/* && $resolv_target != /run/systemd/resolve/* && -r $resolv_target ]]; then
+    bwrap_args+=(--ro-bind "$resolv_target" "$resolv_target")
+  fi
+fi
+bwrap_args+=(
   --tmpfs "$home_dir"
   --perms 0700 --tmpfs "$runtime_dir"
   --unshare-pid
   --unshare-uts
   --unshare-ipc
   --die-with-parent
-  --unsetenv HYPRLAND_INSTANCE_SIGNATURE
-  --unsetenv DISPLAY
-  --unsetenv SSH_AUTH_SOCK
+  --clearenv
+  --setenv HOME "$home_dir"
   --setenv XDG_RUNTIME_DIR "$runtime_dir"
+  --setenv TMPDIR /tmp
+  --setenv PATH "${PATH:-/usr/local/bin:/usr/bin:/bin}"
 )
+
+for var in \
+  USER LOGNAME LANG LC_ALL LC_CTYPE TZ TERM \
+  XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+  GSK_RENDERER QSG_RHI_BACKEND CHROMIUM_USER_FLAGS \
+  LIBVA_DRIVER_NAME MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT NEXUS_VA_DEBUG; do
+  if [[ -n ${!var:-} ]]; then
+    bwrap_args+=(--setenv "$var" "${!var}")
+  fi
+done
 
 if [[ $profile != minimal ]]; then
   # Wayland display socket
@@ -123,11 +202,8 @@ if [[ $profile != minimal ]]; then
     fi
   fi
 
-  # PipeWire and PulseAudio sockets
-  bwrap_args+=(
-    --bind-try "$runtime_dir/pipewire-0" "$runtime_dir/pipewire-0"
-    --bind-try "$runtime_dir/pulse" "$runtime_dir/pulse"
-  )
+  # PulseAudio socket only (do NOT expose raw pipewire-0, which lets apps enumerate cameras)
+  bwrap_args+=(--bind-try "$runtime_dir/pulse" "$runtime_dir/pulse")
 
   # GPU (/dev/dri) + qcom-iris-decoder hardware video node ONLY (never camera /dev/video*)
   sys_v4l=${NEXUS_SYS_V4L:-/sys/class/video4linux}
@@ -160,14 +236,13 @@ if [[ $profile != minimal ]]; then
   fi
   if [[ -n $bus_addr ]]; then
     if command -v xdg-dbus-proxy >/dev/null 2>&1; then
-      proxy_dir=$(mktemp -d "${TMPDIR:-/tmp}/nexus-sandbox.XXXXXX")
-      chmod 700 "$proxy_dir"
-      proxy_sock="$proxy_dir/bus"
+      proxy_sock="$work_dir/bus"
       proxy_opts=(
         --filter
         --talk=org.freedesktop.portal.*
         --talk=org.freedesktop.Notifications
         --talk=org.freedesktop.ScreenSaver
+        --talk=org.freedesktop.secrets
         --own=org.mpris.MediaPlayer2.brave.*
         --own=org.mpris.MediaPlayer2.chromium.*
       )
@@ -183,15 +258,11 @@ if [[ $profile != minimal ]]; then
         )
       else
         printf 'nexus-sandbox: xdg-dbus-proxy failed to start; blocking session D-Bus\n' >&2
-        bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
         exec 3<&- 2>/dev/null || true
       fi
     else
       printf 'nexus-sandbox: xdg-dbus-proxy not found; blocking session D-Bus\n' >&2
-      bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
     fi
-  else
-    bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
   fi
 
   # Scoped browser profile directories + Downloads
@@ -231,8 +302,6 @@ if [[ $profile != minimal ]]; then
     /var/cache/fontconfig; do
     bwrap_args+=(--ro-bind-try "$ro_dir" "$ro_dir")
   done
-else
-  bwrap_args+=(--unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv WAYLAND_DISPLAY)
 fi
 
 for p in "${extra_ro[@]}"; do
@@ -242,12 +311,22 @@ for p in "${extra_rw[@]}"; do
   bwrap_args+=(--bind "$p" "$p")
 done
 
-if [[ -z $proxy_pid ]]; then
-  exec bwrap "${bwrap_args[@]}" -- "$@"
-fi
-
-bwrap "${bwrap_args[@]}" -- "$@" <&0 3<&- &
+mkfifo -m 0600 "$work_dir/info"
+exec 4<>"$work_dir/info"
+env --default-signal=INT,QUIT bwrap "${bwrap_args[@]}" --info-fd 4 -- "$@" <&0 3<&- &
 bwrap_pid=$!
+
+while kill -0 "$bwrap_pid" 2>/dev/null; do
+  if IFS= read -r -t 0.2 -u 4 line; then
+    if [[ $line == *'"child-pid"'* ]]; then
+      info_child=${line#*'"child-pid":'}
+      info_child=${info_child//[^0-9]/}
+    fi
+    [[ $line == *'}'* ]] && break
+  fi
+done
+exec 4<&- 4>&- 2>/dev/null || true
+
 while :; do
   rc=0
   wait "$bwrap_pid" || rc=$?

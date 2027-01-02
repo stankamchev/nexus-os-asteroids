@@ -57,15 +57,29 @@ expected = {
     "MetricsReportingEnabled": False,
     "UrlKeyedAnonymizedDataCollectionEnabled": False,
     "HttpsUpgradesEnabled": True,
-    "DnsOverHttpsMode": "automatic",
-    "WebRtcIPHandlingPolicy": "default_public_interface_only",
+    "WebRtcIPHandling": "default_public_interface_only",
     "BackgroundModeEnabled": False,
 }
 for k, v in expected.items():
     assert p.get(k) == v, f"policy {k}: expected {v!r}, got {p.get(k)!r}"
-# Must not disable extensions (brave-youtube) or WebGL/Vulkan
-for forbidden in ("ExtensionInstallBlocklist", "Disable3DAPIs", "HardwareAccelerationModeEnabled"):
+# Reject invalid/overly restrictive keys (WebRtcIPHandlingPolicy rejected by Brave 1.101;
+# DnsOverHttpsMode locks users out of choosing stricter DoH in settings)
+for forbidden in (
+    "WebRtcIPHandlingPolicy",
+    "DnsOverHttpsMode",
+    "ExtensionInstallBlocklist",
+    "Disable3DAPIs",
+    "HardwareAccelerationModeEnabled",
+):
     assert forbidden not in p, f"policy must not set {forbidden}"
 PY
+
+# 6. bubblewrap and xdg-dbus-proxy must be hard depends in PKGBUILD
+bash -c '
+  source PKGBUILD
+  has() { local x; for x in "${depends[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
+  has bubblewrap || { echo "FAIL: bubblewrap missing from depends" >&2; exit 1; }
+  has xdg-dbus-proxy || { echo "FAIL: xdg-dbus-proxy missing from depends" >&2; exit 1; }
+'
 
 echo "nexus-system hardening: ok"
