@@ -19,6 +19,7 @@ load_env_file() {
         val=${line#*=}
         case "$key" in
           [A-Za-z_]*[!A-Za-z0-9_]*|[!A-Za-z_]*) continue ;;
+          IMS_PDN_UP|IMS_HANDOVER|IMS_RUN_ENV|IMS_ETC_ENV|IMSD_BIN) continue ;;
         esac
         case "$val" in
           \"*\") val=${val#\"}; val=${val%\"} ;;
@@ -30,11 +31,11 @@ load_env_file() {
   done < "$file"
 }
 
-IMS_PDN_UP=${ASTEROIDS_IMS_PDN_UP:-/usr/libexec/ims-pdn-up.sh}
-IMS_HANDOVER=${ASTEROIDS_IMS_HANDOVER:-/usr/libexec/imsd-handover.sh}
-IMS_RUN_ENV=${ASTEROIDS_IMS_RUN_ENV:-/run/imsd.env}
-IMS_ETC_ENV=${ASTEROIDS_IMS_ETC_ENV:-/etc/imsd.env}
-IMSD_BIN=${ASTEROIDS_IMSD_BIN:-/usr/bin/imsd}
+readonly IMS_PDN_UP=${ASTEROIDS_IMS_PDN_UP:-/usr/libexec/ims-pdn-up.sh}
+readonly IMS_HANDOVER=${ASTEROIDS_IMS_HANDOVER:-/usr/libexec/imsd-handover.sh}
+readonly IMS_RUN_ENV=${ASTEROIDS_IMS_RUN_ENV:-/run/imsd.env}
+readonly IMS_ETC_ENV=${ASTEROIDS_IMS_ETC_ENV:-/etc/imsd.env}
+readonly IMSD_BIN=${ASTEROIDS_IMSD_BIN:-/usr/bin/imsd}
 
 "$IMS_PDN_UP"
 if [ -x "$IMS_HANDOVER" ]; then

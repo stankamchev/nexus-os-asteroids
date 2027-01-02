@@ -51,3 +51,9 @@ printf 'GAIN=4.0\n' > "$t/run.env"
 printf 'GAIN="1.8"\n' > "$t/etc.env"
 got=$(run_launch)
 [ "$got" = "GAIN=1.8" ] || { echo "override GAIN: expected GAIN=1.8, got $got" >&2; exit 1; }
+
+# 5. Env files cannot hijack internal binary/path variables
+: > "$t/run.env"
+printf 'IMSD_BIN=/bin/false\n' > "$t/etc.env"
+got=$(run_launch)
+[ "$got" = "GAIN=1.0" ] || { echo "hijack IMSD_BIN: expected GAIN=1.0, got $got" >&2; exit 1; }

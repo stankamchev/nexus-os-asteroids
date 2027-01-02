@@ -96,6 +96,7 @@ class CallAudioService(dbus.service.Object):
         self._mic = dbus.UInt32(MIC_ON)
         self._tries = 0
         self._timer = 0
+        self._profile_ok = False
         _echo_filter(False)  # left over if this program ended during a call
 
     def _cancel_echo_timer(self):
@@ -164,10 +165,16 @@ class CallAudioService(dbus.service.Object):
         mode_int = int(mode)
         if mode_int == MODE_CALL:
             if int(self._mode) == MODE_CALL:
+                if not self._profile_ok:
+                    profile = SPEAKER_PROFILE if int(self._speaker) == SPEAKER_ON else EARPIECE_PROFILE
+                    self._profile_ok = _set_card_profile(profile)
+                    log.info("mode -> call (already active, retried profile ok=%s)", self._profile_ok)
+                    return dbus.Boolean(self._profile_ok)
                 log.info("mode -> call (already active, keeping speaker/mic state)")
                 return dbus.Boolean(True)
             self._cancel_echo_timer()
             ok = _set_card_profile(EARPIECE_PROFILE)
+            self._profile_ok = ok
             _set_mic_mute(False)
             self._mode = dbus.UInt32(MODE_CALL)
             self._speaker = dbus.UInt32(SPEAKER_OFF)
@@ -182,6 +189,7 @@ class CallAudioService(dbus.service.Object):
             self._cancel_echo_timer()
             _echo_filter(False)
             ok = _set_card_profile(SPEAKER_PROFILE)
+            self._profile_ok = False
             _set_mic_mute(False)
             self._mode = dbus.UInt32(MODE_DEFAULT)
             self._speaker = dbus.UInt32(SPEAKER_OFF)
@@ -197,6 +205,7 @@ class CallAudioService(dbus.service.Object):
         want_speaker = bool(enable)
         profile = SPEAKER_PROFILE if want_speaker else EARPIECE_PROFILE
         ok = _set_card_profile(profile)
+        self._profile_ok = ok
         self._speaker = dbus.UInt32(SPEAKER_ON if want_speaker else SPEAKER_OFF)
         self._emit_props({"SpeakerState": self._speaker})
         log.info("speaker -> %s (ok=%s)", "on" if want_speaker else "off", ok)

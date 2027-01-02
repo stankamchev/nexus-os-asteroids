@@ -104,11 +104,12 @@ mod, timers, started, removed = load_call_audio()
 
 cmds = []
 echo_ready = [False]
+profile_fail = [False]
 
 
 class _Res:
-    def __init__(self, stdout=""):
-        self.returncode = 0
+    def __init__(self, stdout="", returncode=0):
+        self.returncode = returncode
         self.stdout = stdout
         self.stderr = ""
 
@@ -117,6 +118,8 @@ def fake_run(cmd, **kwargs):
     cmds.append(list(cmd))
     if cmd[:3] == ["pactl", "list", "short"]:
         return _Res(f"42\t{mod.ECHO_SOURCE}\tPipeWire\ts32le 1ch 48000Hz\tRUNNING\n" if echo_ready[0] else "")
+    if cmd[:2] == ["pactl", "set-card-profile"] and profile_fail[0]:
+        return _Res(returncode=1)
     return _Res()
 
 
@@ -186,3 +189,51 @@ assert len(started) == 2 and len(timers) == 1
 active_tid = started[-1][0]
 assert svc.SelectMode(mod.MODE_DEFAULT) is True
 assert active_tid in removed and len(timers) == 0
+
+# 8. If the first SelectMode(1) profile switch fails, a repeat SelectMode(1)
+#    retries ONLY the card profile switch (keeping mute & single timer).
+cmds.clear()
+started_before = len(started)
+echo_ready[0] = False
+profile_fail[0] = True
+assert svc.SelectMode(mod.MODE_CALL) is False
+assert len(started) == started_before + 1 and len(timers) == 1
+assert svc.MuteMic(True) is True
+assert int(svc.Get(mod.IFACE, "MicState")) == mod.MIC_OFF
+
+cmds.clear()
+profile_fail[0] = False
+assert svc.SelectMode(mod.MODE_CALL) is True
+assert cmds == [["pactl", "set-card-profile", mod.CARD_NAME, mod.EARPIECE_PROFILE]], f"unexpected retry cmds: {cmds}"
+assert int(svc.Get(mod.IFACE, "MicState")) == mod.MIC_OFF
+assert int(svc.Get(mod.IFACE, "SpeakerState")) == mod.SPEAKER_OFF
+assert len(started) == started_before + 1 and len(timers) == 1
+
+# Also check retry matches speaker state if EnableSpeaker(True) failed.
+profile_fail[0] = True
+assert svc.EnableSpeaker(True) is False
+cmds.clear()
+profile_fail[0] = False
+assert svc.SelectMode(mod.MODE_CALL) is True
+assert cmds == [["pactl", "set-card-profile", mod.CARD_NAME, mod.SPEAKER_PROFILE]], f"unexpected speaker retry cmds: {cmds}"
+assert int(svc.Get(mod.IFACE, "MicState")) == mod.MIC_OFF
+assert int(svc.Get(mod.IFACE, "SpeakerState")) == mod.SPEAKER_ON
+assert len(started) == started_before + 1 and len(timers) == 1
+
+# 9. Exhausting all 20 echo-cancel wait tries during one call resets _tries
+#    for the next call so it gets a full 20 tries again.
+tid, _ms, cb = started[-1]
+echo_ready[0] = False
+for i in range(19):
+    assert cb() is True, f"expected timer to continue on try {i + 1}"
+assert cb() is False, "expected timer to stop on try 20"
+timers.pop(tid, None)
+
+assert svc.SelectMode(mod.MODE_DEFAULT) is True
+assert svc.SelectMode(mod.MODE_CALL) is True
+tid2, _ms, cb2 = started[-1]
+for i in range(19):
+    assert cb2() is True, f"fresh call should get full 20 tries, stopped at try {i + 1}"
+assert cb2() is False, "fresh call should stop on try 20"
+timers.pop(tid2, None)
+assert svc.SelectMode(mod.MODE_DEFAULT) is True

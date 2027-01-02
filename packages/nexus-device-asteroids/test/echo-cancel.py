@@ -18,8 +18,15 @@ args = mods[0]["args"]
 
 cap = args["capture.props"]
 assert "node.force-quantum" in cap, "node.force-quantum must be inside capture.props"
-assert int(cap["node.force-quantum"]) >= 1024, f"capture.props node.force-quantum too small: {cap['node.force-quantum']}"
+force_quantum = int(cap["node.force-quantum"])
+assert force_quantum >= 1024, f"capture.props node.force-quantum too small: {force_quantum}"
 assert cap["target.object"] == "alsa_input.platform-sound.HiFi__Mic__source"
+
+lat_num, lat_den = (int(x) for x in str(args["node.latency"]).split("/", 1))
+assert lat_den == int(args["audio.rate"]) == 48000, f"unexpected node.latency rate: {args['node.latency']}"
+assert lat_num % 480 == 0 and lat_num >= force_quantum, (
+    f"node.latency {lat_num}/{lat_den} must be a multiple of 480 and >= {force_quantum}"
+)
 
 src = args["source.props"]
 assert int(src["priority.session"]) == 1900, f"expected priority.session = 1900, got {src.get('priority.session')}"
