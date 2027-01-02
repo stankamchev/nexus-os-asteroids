@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -eu
 cd "$(dirname "$0")/.."
-bash -n root/usr/lib/nexus/power-profile; bash -n root/usr/share/nexus/bashrc; sh -n root/etc/profile.d/nexus.sh; bash -n root/usr/bin/nexus-update
+bash -n root/usr/lib/nexus/power-profile; bash -n root/usr/share/nexus/bashrc; sh -n root/etc/profile.d/nexus.sh; bash -n root/usr/bin/nexus-update; bash -n root/usr/bin/nexus-sandbox
 python3 -c 'compile(open("root/usr/lib/nexus/nfc-open").read(), "nfc-open", "exec")'
 dbus-run-session --config-file=../nexus-shell/test/bus.conf -- python3 test/nfc.py
 if command -v visudo >/dev/null; then visudo -cqf root/etc/sudoers.d/20-nexus; fi
@@ -15,6 +15,6 @@ run() { NEXUS_CPUFREQ=$t bash root/usr/lib/nexus/power-profile apply "$1" >/dev/
 [ "$(run power-saver)" = 300000-1200000 ]; [ "$(run performance)" = 900000-2000000 ]; [ "$(run balanced)" = 300000-2000000 ]
 grep -qx 'enable cups.socket' root/usr/lib/systemd/system-preset/80-nexus.preset
 bash test/hardening
-if command -v bwrap >/dev/null; then test/alone; bash test/update-fixes; else echo "alone: skipped, no bwrap"; fi
+if command -v bwrap >/dev/null; then test/alone; bash test/update-fixes; bash test/sandbox; else echo "alone: skipped, no bwrap"; fi
 if grep -rnE 'omarchy|omamobile' root; then echo "FAIL: leftover names"; exit 1; fi
 echo "nexus-system tests passed"
