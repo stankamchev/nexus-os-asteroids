@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 pkgname=nexus-files
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="The Files app of Nexus-OS: browse, search, copy, move, rename and trash"
 arch=(any)

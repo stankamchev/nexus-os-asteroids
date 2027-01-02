@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: MIT
 """PERF_GUARD: performance, battery and process forensics for Nexus-OS."""
-__version__ = "0.10.1"
+__version__ = "0.10.2"
 SOCKET = "/run/perfguard/perfguard.sock"
