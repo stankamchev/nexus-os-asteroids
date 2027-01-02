@@ -9,6 +9,8 @@ sh -n asteroids-wlan-mac
 sh -n asteroids-bt-addr
 sh -n asteroids-modem
 sh -n asteroids-imsd-launch
+sh -n test/imsd-launch
+./test/imsd-launch
 sh -n asteroids-rtc
 sh -n asteroids-camera-power
 # Camera regulator retry: no-op when bound, gives up cleanly when never bound.

@@ -30,13 +30,24 @@ load_env_file() {
   done < "$file"
 }
 
-/usr/libexec/ims-pdn-up.sh
-if [ -x /usr/libexec/imsd-handover.sh ]; then
-  /usr/libexec/imsd-handover.sh || true
+IMS_PDN_UP=${ASTEROIDS_IMS_PDN_UP:-/usr/libexec/ims-pdn-up.sh}
+IMS_HANDOVER=${ASTEROIDS_IMS_HANDOVER:-/usr/libexec/imsd-handover.sh}
+IMS_RUN_ENV=${ASTEROIDS_IMS_RUN_ENV:-/run/imsd.env}
+IMS_ETC_ENV=${ASTEROIDS_IMS_ETC_ENV:-/etc/imsd.env}
+IMSD_BIN=${ASTEROIDS_IMSD_BIN:-/usr/bin/imsd}
+
+"$IMS_PDN_UP"
+if [ -x "$IMS_HANDOVER" ]; then
+  "$IMS_HANDOVER" || true
 fi
 
 unset IMSD_IDLE DEV LOCAL PCSCF PCSCF_DISCOVERED PCSCF_DISCOVERY
-load_env_file /run/imsd.env
-load_env_file /etc/imsd.env
+load_env_file "$IMS_RUN_ENV"
+load_env_file "$IMS_ETC_ENV"
 
-exec /usr/bin/imsd
+# PipeWire echo-cancel already runs WebRTC AGC; imsd's default GAIN=10 clips.
+if [ -z "${GAIN:-}" ]; then
+  export GAIN=1.0
+fi
+
+exec "$IMSD_BIN"
