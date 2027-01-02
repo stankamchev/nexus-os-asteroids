@@ -495,7 +495,7 @@ def test_settle_waits_for_pacman_before_killing(root, clock, monkeypatch):
     assert not os.path.exists(folder2 + "/pending") and now(root) == OLD
 
 
-def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
+def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch, capfd):
     events = []
     installing_until = clock.t + 5
 
@@ -534,6 +534,8 @@ def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
     assert trial.attempt(str(root / "root/try-int1"), "true") == repair.BAD
     assert any(isinstance(e, tuple) and e[0] == "killpg" and e[1] == signal.SIGTERM for e in events)
     assert not any(isinstance(e, tuple) and e[2] for e in events), f"signaled while installing: {events}"
+    out1 = capfd.readouterr().out
+    assert "pacman is still working" in out1 and "waiting" in out1
 
     proc2 = FakeProc()
     sent = []
@@ -543,10 +545,118 @@ def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
     monkeypatch.setattr(trial, "put_back", lambda f: undid.append(f) or [])
     monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(("killpg", sig)))
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", sig)))
+    t0 = clock.t
     folder_int2 = str(root / "root/try-int2")
     assert trial.attempt(folder_int2, "true") == repair.BAD
+    assert clock.t - t0 == 1200
     assert sent == [], f"must never signal while pacman installs: {sent}"
     assert undid == [], f"must not run put_back while pacman installs: {undid}"
     assert os.path.exists(folder_int2 + "/pending"), "safety mark must stay while pacman is still installing"
-    trial.tidy(folder_int2)
-    assert os.path.exists(folder_int2 + "/pending"), "tidy must keep folder while pending mark exists"
+    out2 = capfd.readouterr().out
+    assert out2.count("pacman is still working") == 1
+    assert "once pacman exits" not in out2 and "watch service" in out2 and "restart" in out2
+
+
+def test_ctrl_c_stops_command_after_long_pacman_wait(root, clock, monkeypatch, capfd):
+    """If pacman finishes between 600 s and 1200 s after Ctrl+C, stop p BEFORE put_back()."""
+    events = []
+    installing_until = clock.t + 900
+
+    def fake_installing():
+        if clock.t < installing_until:
+            return True
+        if "install_done" not in events:
+            events.append("install_done")
+        return False
+
+    class FakeProc:
+        pid = 525252
+
+        def __init__(self):
+            self.done = False
+
+        def poll(self):
+            return 0 if self.done else None
+
+        def wait(self, timeout=None):
+            (root / "set/hypr/a.lua").write_text("x = 1\n")
+            raise KeyboardInterrupt
+
+    proc = FakeProc()
+    real_put_back = trial.put_back
+
+    def fake_killpg(pid, sig):
+        events.append(("killpg", sig, trial.installing()))
+        if sig == signal.SIGTERM:
+            proc.done = True
+
+    def wrapped_put_back(folder):
+        events.append(("put_back", proc.poll()))
+        return real_put_back(folder)
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(trial, "installing", fake_installing)
+    monkeypatch.setattr(trial, "put_back", wrapped_put_back)
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: events.append(("kill", sig, trial.installing())))
+
+    folder = str(root / "root/try-900")
+    assert trial.attempt(folder, "true") == repair.BAD
+    assert not any(isinstance(e, tuple) and e[0] in ("killpg", "kill") and e[2] for e in events)
+    kill_idx = next(i for i, e in enumerate(events) if isinstance(e, tuple) and e[0] == "killpg" and e[1] == signal.SIGTERM)
+    put_idx = next(i for i, e in enumerate(events) if isinstance(e, tuple) and e[0] == "put_back")
+    assert events.index("install_done") < kill_idx < put_idx, f"expected install_done < kill < put_back: {events}"
+    assert events[put_idx] == ("put_back", 0), f"p was still alive when put_back ran: {events}"
+    assert now(root) == OLD
+    assert not os.path.exists(folder + "/pending")
+    out = capfd.readouterr().out
+    assert out.count("pacman is still working") == 1
+
+
+def test_keeps_pending_if_command_still_alive(root, clock, monkeypatch, capfd):
+    """Neither attempt() nor settle() may undo or unmark while the command is still alive."""
+    import json
+
+    class UnkillableProc:
+        pid = 535353
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            (root / "set/hypr/a.lua").write_text("x = 1\n")
+            raise KeyboardInterrupt
+
+    undid = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: UnkillableProc())
+    monkeypatch.setattr(trial, "installing", lambda: False)
+    monkeypatch.setattr(trial, "put_back", lambda f: undid.append(f) or [])
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    folder = str(root / "root/try-alive")
+    assert trial.attempt(folder, "true") == repair.BAD
+    assert undid == []
+    assert os.path.exists(folder + "/pending")
+    assert now(root) == "x = 1\n"
+    out = capfd.readouterr().out
+    assert "still running" in out and "pending" in out
+
+    folder2 = cut_off(root, "try-settle-alive")
+    with open(folder2 + "/pending", "w") as f:
+        json.dump({"had": [], "pid": 545454, "born": "b3"}, f)
+    monkeypatch.setattr(trial, "born", lambda pid: "b3" if pid == 545454 else "")
+    assert trial.settle(folder2) is None
+    assert undid == []
+    assert os.path.exists(folder2 + "/pending")
+    assert now(root) == "x = 1\n"
+
+
+def test_tidy_keeps_finished_folder_while_pending(root):
+    """tidy() must keep a folder with a pending mark even when repair.json state is not 'open'."""
+    folder = cut_off(root, "try-tidy-pending", finish=True)
+    assert repair.read(folder)["state"] == "done"
+    trial.tidy(folder)
+    assert os.path.exists(folder + "/pending"), "tidy must keep folder while pending mark exists"
+    trial.unmark(folder)
+    trial.tidy(folder)
+    assert not os.path.exists(folder), "without pending mark, tidy should remove the finished try- folder"

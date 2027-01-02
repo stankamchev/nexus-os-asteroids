@@ -160,7 +160,15 @@ def attempt(folder, command, paths=()):
     if not arm(folder):
         print("note: no second service could be started, so nobody else puts this back if this window ends early")
     sys.stdout.flush()
-    p, screen = None, False
+    p, screen, noted = None, False, False
+
+    def note_pacman():
+        nonlocal noted
+        if not noted and installing():
+            noted = True
+            with contextlib.suppress(OSError):
+                print("\npacman is still working; waiting for it to finish before putting anything back.", flush=True)
+
     try:
         p = subprocess.Popen(["bash", "-c", command], umask=0o022, cwd="/", start_new_session=True)
         mark(folder, had, p.pid)
@@ -175,6 +183,7 @@ def attempt(folder, command, paths=()):
             bad = [("the screen", health.WHY[x]) for x in health.wait(had, LIMIT)]
             screen = bool(bad)
     except KeyboardInterrupt:
+        note_pacman()
         if p and p.poll() is None:
             _stop_group(p.pid, lambda: p.poll() is None, term_wait=10)
         bad = [("the command", "it was interrupted")]
@@ -184,11 +193,17 @@ def attempt(folder, command, paths=()):
         unmark(folder)
         os.close(lock)
         return code
-    if installing():
-        wait_install()
-    if installing():
+    note_pacman()
+    if wait_install() and p and p.poll() is None:
+        _stop_group(p.pid, lambda: p.poll() is None, term_wait=10)
+    if installing() or (p and p.poll() is None):
+        msg = (
+            "pacman is still running; leaving the undo pending. The watch service will wait up to 10 more minutes, otherwise the next administrator step or a restart will put things back."
+            if installing() else
+            "the command is still running; leaving the undo pending. The watch service will try to finish it, otherwise the next administrator step or a restart will put things back."
+        )
         with contextlib.suppress(OSError):
-            print("\npacman is still running; leaving the undo pending so it finishes once pacman exits.", flush=True)
+            print("\n" + msg, flush=True)
         os.close(lock)
         return repair.BAD
     left = put_back(folder)  # first, because printing fails if the window is gone
@@ -225,10 +240,11 @@ def settle(folder, lone=True):
             health.sleep(1)
         if running():
             _stop_group(m["pid"], running)
-        elif installing():
+        if not running() and installing():
             wait_install()
-    if installing():
-        print(f"{os.path.basename(folder)}: pacman is still running, leaving undo pending", flush=True)
+    if installing() or running():
+        why = "pacman is still running" if installing() else "the command is still running"
+        print(f"{os.path.basename(folder)}: {why}, leaving undo pending", flush=True)
         return None
     for where, why in (left := put_back(folder)):
         print(f"not put back: {where}: {why}")
