@@ -22,6 +22,7 @@ and it starts again when the screen comes on. A poll loop is the radio
 searching for cards, which costs the Pixel 9a about 60 mA.
 """
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -56,11 +57,34 @@ def session_user():
         if len(fields) < 3 or fields[2] == "root":
             continue
         props = subprocess.run(
-            ["loginctl", "show-session", fields[0], "-p", "Type", "-p", "Active", "-p", "LockedHint"],
+            ["loginctl", "show-session", fields[0], "-p", "Type", "-p", "Active"],
             capture_output=True, text=True).stdout
-        if "Type=wayland" in props and "Active=yes" in props and "LockedHint=no" in props:
+        if "Type=wayland" in props and "Active=yes" in props:
             return fields[2]
     return None
+
+
+def shell_unlocked(user):
+    """Ask the running shell whether the phone is unlocked. Fail closed."""
+    try:
+        res = subprocess.run(
+            ["systemd-run", "--quiet", "--collect", "--pipe",
+             f"--machine={user}@.host", "--user", "nexus-ipc", "status"],
+            capture_output=True, text=True, timeout=4, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if res.returncode != 0:
+        return False
+    for line in reversed(res.stdout.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            return False
+        return isinstance(data, dict) and data.get("locked") is False
+    return False
 
 
 def open_uri(uri):
@@ -73,11 +97,14 @@ def open_uri(uri):
     last.update(uri=uri, time=now)
     user = session_user()
     if not user:
-        log("no active unlocked graphical session; not opening")
+        log("no active graphical session; not opening")
+        return
+    if not shell_unlocked(user):
+        log("screen is locked or shell did not answer; not opening")
         return
     log(f"opening a tag's link for {user}")
     subprocess.run(["systemd-run", "--quiet", "--collect", f"--machine={user}@.host",
-                    "--user", "xdg-open", "--", uri], check=False)
+                    "--user", "xdg-open", uri], check=False)
 
 
 def on_interfaces_added(_conn, _sender, _path, _iface, _signal, params, _data):

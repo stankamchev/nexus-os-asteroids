@@ -225,9 +225,12 @@ def change_name(path, name):
 
 def remove(path):
     """For ever. Opens folders that only their owner may open, if that is us."""
+    path = os.path.normpath(path)
     if os.path.isdir(path) and not os.path.islink(path):
+        tried = set()
         def again(fn, p, exc):
-            if not isinstance(exc, PermissionError): raise exc
+            if not isinstance(exc, PermissionError) or p in tried: raise exc
+            tried.add(p)
             for q in (os.path.dirname(p), p):
                 if not os.path.islink(q) and os.path.isdir(q) and (q == path or q.startswith(path + "/")):
                     os.chmod(q, os.stat(q).st_mode | 0o700)

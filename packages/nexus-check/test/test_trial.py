@@ -442,3 +442,96 @@ def test_commands(monkeypatch):
     with pytest.raises(SystemExit):
         cli.main()
     assert got == ["/x"]
+
+
+def test_settle_waits_for_pacman_before_killing(root, clock, monkeypatch):
+    import json
+
+    folder = cut_off(root, "try-install")
+    with open(folder + "/pending", "w") as f:
+        json.dump({"had": [], "pid": 424242, "born": "b1"}, f)
+    alive = [True]
+    events = []
+    installing_until = clock.t + 75
+
+    def fake_installing():
+        if clock.t < installing_until:
+            return True
+        if "install_done" not in events:
+            events.append("install_done")
+        return False
+
+    def fake_killpg(pid, sig):
+        events.append(("killpg", sig, trial.installing()))
+        if sig == signal.SIGTERM:
+            alive[0] = False
+
+    monkeypatch.setattr(trial, "installing", fake_installing)
+    monkeypatch.setattr(trial, "born", lambda pid: "b1" if alive[0] and pid == 424242 else "")
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: events.append(("kill", sig, trial.installing())))
+    trial.settle(folder)
+    assert any(isinstance(e, tuple) and e[0] == "killpg" and e[1] == signal.SIGTERM for e in events)
+    assert not any(isinstance(e, tuple) and e[2] for e in events), f"signaled while installing: {events}"
+    assert events.index("install_done") < next(i for i, e in enumerate(events) if isinstance(e, tuple))
+
+    folder2 = cut_off(root, "try-stuck")
+    with open(folder2 + "/pending", "w") as f:
+        json.dump({"had": [], "pid": 424243, "born": "b2"}, f)
+    sent = []
+    monkeypatch.setattr(trial, "installing", lambda: True)
+    monkeypatch.setattr(trial, "born", lambda pid: "b2" if pid == 424243 else "")
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(("killpg", sig)))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", sig)))
+    trial.settle(folder2)
+    assert sent == [], f"must never signal while pacman installs: {sent}"
+
+
+def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
+    events = []
+    installing_until = clock.t + 5
+
+    def fake_installing():
+        if clock.t < installing_until:
+            return True
+        if "install_done" not in events:
+            events.append("install_done")
+        return False
+
+    class FakeProc:
+        pid = 515151
+
+        def __init__(self):
+            self.done = False
+
+        def poll(self):
+            return 0 if self.done else None
+
+        def wait(self, timeout=None):
+            if timeout is None:
+                raise KeyboardInterrupt
+            return 0
+
+    proc = FakeProc()
+
+    def fake_killpg(pid, sig):
+        events.append(("killpg", sig, trial.installing()))
+        if sig == signal.SIGTERM:
+            proc.done = True
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(trial, "installing", fake_installing)
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: events.append(("kill", sig, trial.installing())))
+    assert trial.attempt(str(root / "root/try-int1"), "true") == repair.BAD
+    assert any(isinstance(e, tuple) and e[0] == "killpg" and e[1] == signal.SIGTERM for e in events)
+    assert not any(isinstance(e, tuple) and e[2] for e in events), f"signaled while installing: {events}"
+
+    proc2 = FakeProc()
+    sent = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: proc2)
+    monkeypatch.setattr(trial, "installing", lambda: True)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(("killpg", sig)))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", sig)))
+    assert trial.attempt(str(root / "root/try-int2"), "true") == repair.BAD
+    assert sent == [], f"must never signal while pacman installs: {sent}"

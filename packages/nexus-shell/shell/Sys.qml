@@ -165,7 +165,20 @@ Singleton {
   }
 
   // Things that rarely change
-  Timer { interval: 3600000; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: slow.running = true }
+  property double _slowAt: 0
+  property int slowEvery: 3600000
+  function runSlow() {
+    const now = Date.now()
+    if (slow.running) return
+    if (_slowAt > 0 && now - _slowAt < slowEvery) {
+      slowTimer.interval = Math.max(1000, slowEvery - (now - _slowAt))
+      return
+    }
+    _slowAt = now
+    slowTimer.interval = slowEvery
+    slow.running = true
+  }
+  Timer { id: slowTimer; interval: root.slowEvery; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: root.runSlow() }
   // The voice program keeps its state in a file.
   FileView {
     id: voiceFile

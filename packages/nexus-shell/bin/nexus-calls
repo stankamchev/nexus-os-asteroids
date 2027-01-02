@@ -49,7 +49,7 @@ def digits(number):
     return re.sub(r"\D", "", number)
 
 
-_contact_cache = {"dir": "", "mtime": 0.0, "map": {}}
+_contact_cache = {"dir": "", "stamp": None, "map": {}}
 
 
 def contact_name(number, folder=None):
@@ -59,14 +59,15 @@ def contact_name(number, folder=None):
         return ""
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     root = folder or os.path.join(base, "contacts")
-    paths = glob.glob(os.path.join(root, "**", "*.vcf"), recursive=True)
-    mtime = 0.0
+    paths = sorted(glob.glob(os.path.join(root, "**", "*.vcf"), recursive=True))
+    stamp = []
     for p in paths:
         try:
-            mtime = max(mtime, os.stat(p).st_mtime)
+            s = os.stat(p)
+            stamp.append((p, s.st_mtime_ns, s.st_size))
         except OSError:
             pass
-    if _contact_cache["dir"] != root or _contact_cache["mtime"] != mtime or len(paths) == 0 and _contact_cache["map"]:
+    if _contact_cache["dir"] != root or _contact_cache["stamp"] != stamp:
         book = {}
         for path in paths:
             try:
@@ -83,7 +84,7 @@ def contact_name(number, folder=None):
                     key = digits(t)[-9:]
                     if len(key) >= 6 and key not in book:
                         book[key] = clean
-        _contact_cache.update(dir=root, mtime=mtime, map=book)
+        _contact_cache.update(dir=root, stamp=stamp, map=book)
     return _contact_cache["map"].get(want, "")
 
 

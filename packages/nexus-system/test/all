@@ -14,6 +14,6 @@ echo 2000000 > "$p/scaling_max_freq"; echo 300000 > "$p/scaling_min_freq"
 run() { NEXUS_CPUFREQ=$t bash root/usr/lib/nexus/power-profile apply "$1" >/dev/null; echo "$(<"$p/scaling_min_freq")-$(<"$p/scaling_max_freq")"; }
 [ "$(run power-saver)" = 300000-1200000 ]; [ "$(run performance)" = 900000-2000000 ]; [ "$(run balanced)" = 300000-2000000 ]
 grep -qx 'enable cups.socket' root/usr/lib/systemd/system-preset/80-nexus.preset
-if command -v bwrap >/dev/null; then test/alone; else echo "alone: skipped, no bwrap"; fi
+if command -v bwrap >/dev/null; then test/alone; bash test/update-fixes; else echo "alone: skipped, no bwrap"; fi
 if grep -rnE 'omarchy|omamobile' root; then echo "FAIL: leftover names"; exit 1; fi
 echo "nexus-system tests passed"

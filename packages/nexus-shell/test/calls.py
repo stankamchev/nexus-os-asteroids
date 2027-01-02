@@ -106,6 +106,21 @@ try:
         phone.send(f"changed {iface} {prop}")
         if told: nx.until(lambda x: x == '{"network": true}', f"{prop} is passed on", 2)
         else: time.sleep(0.3); assert nx.q.empty(), f"{prop} is left out"
+    # deleting a contact invalidates the cache even when another newer contact file remains
+    with open(t + "/data/contacts/default/b.vcf", "w") as f:
+        f.write("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Deckard\r\nTEL;TYPE=CELL:+359 88 555 0202\r\nEND:VCARD\r\n")
+    future = time.time() + 10
+    os.utime(t + "/data/contacts/default/b.vcf", (future, future))
+    phone.send("ims-in +359885550101"); c = json.loads(nx.until(state(1, "incoming"), "cached contact before delete"))["calls"][0]
+    assert c["name"] == "Rick D, Ops", c
+    phone.send("ims-end"); nx.until(state(0), "ended before delete")
+    os.unlink(t + "/data/contacts/default/a.vcf")
+    phone.send("ims-in +359885550101"); c = json.loads(nx.until(state(1, "incoming"), "deleted contact must not show old name"))["calls"][0]
+    assert c["name"] == "", f"deleted contact still cached: {c}"
+    phone.send("ims-end"); nx.until(state(0), "ended after delete")
+    phone.send("ims-in +359885550202"); c = json.loads(nx.until(state(1, "incoming"), "remaining contact still resolves"))["calls"][0]
+    assert c["name"] == "Deckard", c
+    phone.send("ims-end"); nx.until(state(0), "ended remaining")
     print("nexus-calls tests passed")
 finally:
     nx.p.kill(); phone.p.kill()

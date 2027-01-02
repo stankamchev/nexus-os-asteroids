@@ -292,7 +292,7 @@ static bool decode(struct context *x, VASurfaceID id, struct surface *s, const u
 		}
 		if (!queued) { if (f.revents & POLLERR) usleep(1000); continue; }
 		struct v4l2_plane p[1] = {0}; struct v4l2_buffer b = {.type = CAP, .memory = V4L2_MEMORY_DMABUF, .length = 1, .m.planes = p};
-		if (xioctl(x->fd, VIDIOC_DQBUF, &b)) { if (errno == EAGAIN) continue; say("VIDIOC_DQBUF: %s", strerror(errno)); return false; }
+		if (xioctl(x->fd, VIDIOC_DQBUF, &b)) { if (errno == EAGAIN) continue; if (errno == EPIPE) { usleep(1000); continue; } say("VIDIOC_DQBUF: %s", strerror(errno)); return false; }
 		uint64_t ts = b.timestamp.tv_sec * 1000000ULL + b.timestamp.tv_usec;
 		if (p[0].bytesused && ts == want) { if (b.flags & V4L2_BUF_FLAG_ERROR) say("picture %llu has errors", (unsigned long long)want); return true; }
 		// for a hidden picture the chip first hands the surface back empty

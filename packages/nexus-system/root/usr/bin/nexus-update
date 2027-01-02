@@ -68,6 +68,8 @@ case ${1:-} in
   check)
     db=$(mktemp -d /tmp/nexus-checkdb.XXXXXX)
     trap 'rm -rf "$db"' EXIT
+    chmod 755 "$db"
+    mkdir -m 755 "$db/sync"
     ln -s /var/lib/pacman/local "$db/local"
     pacman --dbpath "$db" -Sy >/dev/null || die "could not reach the package servers"
     pacman --dbpath "$db" -Qu 2>/dev/null | grep -v '\[ignored\]' || say "Everything is up to date." ;;
@@ -77,7 +79,9 @@ case ${1:-} in
     say "Downloading"; pacman -Suw --noconfirm >/dev/null || die "download failed"
     say "Trying it on a copy"; attempt pacman "${update_args[@]}" ;;
   "")
-    "$0" try || die "the update did not pass, so nothing was changed. Details: $lib/try.log"
+    "$0" try; r=$?
+    [[ $r == 75 ]] && exit 75
+    [[ $r == 0 ]] || die "the update did not pass, so nothing was changed. Details: $lib/try.log"
     pending || exit 0
     read -rp "Passed. Install it now? [y/N] " a; [[ $a == [yY]* ]] || exit 0
     alone; ready
@@ -88,15 +92,12 @@ case ${1:-} in
     alone
     mapfile -t added < <(comm -13 <(awk '{print $1}' "$last" | sort) <(pacman -Qq | sort))
     mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do ls "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -1 | grep . || say "missing: $n $v" >&2; done)
-    (( ${#old[@]} + ${#added[@]} )) || die "nothing to put back"
     if (( ${#added[@]} )); then
-      attempt pacman -R --noconfirm "${added[@]}" 9>&- || die "removing new packages did not pass, so nothing was changed"
+      say "Installed since the last update (kept, not removed): ${added[*]}"
     fi
-    if (( ${#old[@]} )); then
-      attempt pacman -U --noconfirm "${old[@]}" 9>&- || die "going back did not pass, so nothing was changed"
-    fi
-    (( ${#added[@]} )) && pacman -R --noconfirm "${added[@]}" 9>&-
-    (( ${#old[@]} )) && pacman -U "${old[@]}" 9>&- ;;
+    (( ${#old[@]} )) || die "nothing to put back"
+    attempt pacman -U --noconfirm "${old[@]}" 9>&- || die "going back did not pass, so nothing was changed"
+    pacman -U "${old[@]}" 9>&- ;;
   add) # Without the lock: it only fills the repository, and a repair that holds the lock may call it.
     shift; mkdir -p "$repo"; for f; do [[ -f $f ]] || die "no such file: $f"; done
     if command -v nexus-check >/dev/null; then nexus-check package "$@" || die "a package did not pass the checks, so nothing was added"; else say "not checked: nexus-check is not installed"; fi

@@ -159,3 +159,17 @@ def test_unpack(home):
     try: ops.Job().unpack(str(home / "evil.tar"))
     except ops.Trouble: pass
     assert not (home / "through.txt").exists() and not (home.parent / "out.txt").exists() and not os.path.exists("/tmp/abs.txt") and not parts(home)
+
+
+def test_remove_unremovable_folder_raises_permission_error(home):
+    put(home / "ro/sub/f")
+    os.chmod(home / "ro", 0o500)
+    try:
+        with pytest.raises(PermissionError):
+            ops.remove(str(home / "ro/sub"))
+    finally:
+        os.chmod(home / "ro", 0o700)
+    put(home / "nest/a/b/f")
+    os.chmod(home / "nest/a/b", 0o000); os.chmod(home / "nest/a", 0o000)
+    ops.remove(str(home / "nest"))
+    assert not (home / "nest").exists()

@@ -35,5 +35,6 @@ if command -v qs >/dev/null; then
   grep -q "PARTS LOADED" "$t/load" || { echo "FAIL: the shell does not load"; grep -E "ERROR|caused by" "$t/load"; exit 1; }
   echo "loaded: $(grep -c Component "$t/shell/shell.qml") parts"
   bash test/screens
+  bash test/sys-slow
 fi
 echo "nexus-shell tests passed"

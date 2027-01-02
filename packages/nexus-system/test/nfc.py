@@ -106,6 +106,41 @@ try:
     put("/rfkill0/soft", "0"); os.write(switch, b"12345678")
     until(lambda: len(ran) == 2, "switched on: a fresh neard", 1)
     until(lambda: said()[-1] == "Powered True", "and power again", 4)
+
+    # open_uri: ask the shell whether it is locked (not LockedHint), and run xdg-open without "--"
+    ipc_result = {"rc": 0, "out": '{"screen":true,"locked":false}\n'}
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["loginctl", "list-sessions"]:
+            return types.SimpleNamespace(returncode=0, stdout="1 1000 alice seat0\n")
+        if cmd[:2] == ["loginctl", "show-session"]:
+            return types.SimpleNamespace(returncode=0, stdout="Type=wayland\nActive=yes\nLockedHint=no\n")
+        if "nexus-ipc" in cmd:
+            return types.SimpleNamespace(returncode=ipc_result["rc"], stdout=ipc_result["out"])
+        return types.SimpleNamespace(returncode=0, stdout="")
+
+    nfc.subprocess = types.SimpleNamespace(run=fake_run, SubprocessError=subprocess.SubprocessError)
+    nfc.last.update(uri=None, time=0.0); calls.clear()
+    nfc.open_uri("https://example.com")
+    ipc_cmds = [c for c in calls if "nexus-ipc" in c]
+    open_cmds = [c for c in calls if "xdg-open" in c]
+    assert ipc_cmds and "--machine=alice@.host" in ipc_cmds[0] and "--user" in ipc_cmds[0] and "--pipe" in ipc_cmds[0], f"bad ipc call: {calls}"
+    assert open_cmds == [["systemd-run", "--quiet", "--collect", "--machine=alice@.host", "--user", "xdg-open", "https://example.com"]], f"bad xdg-open call: {open_cmds}"
+    ipc_result.update(rc=0, out='warning\n{"screen":true,"locked":false}\n')
+    nfc.last.update(uri=None, time=0.0); calls.clear()
+    nfc.open_uri("https://example.com/warn")
+    assert [c for c in calls if "xdg-open" in c], f"should open despite warning line: {calls}"
+    ipc_result.update(rc=0, out='{"screen":true,"locked":true}\n')
+    nfc.last.update(uri=None, time=0.0); calls.clear()
+    nfc.open_uri("https://example.com/locked")
+    assert not [c for c in calls if "xdg-open" in c], f"opened while shell locked: {calls}"
+    for rc, out_text in ((1, ""), (0, ""), (0, "not json\n"), (0, '{"screen":true}\n')):
+        ipc_result.update(rc=rc, out=out_text)
+        nfc.last.update(uri=None, time=0.0); calls.clear()
+        nfc.open_uri("https://example.com/fail")
+        assert not [c for c in calls if "xdg-open" in c], f"opened when shell failed ({rc}, {out_text!r}): {calls}"
 finally:
     neard.kill()
 print("nfc-open tests passed")

@@ -1,0 +1,70 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Sys.qml slow timer: runs at startup, does not re-run at screen-on within an hour, runs again after an hour.
+set -eu
+cd "$(dirname "$0")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+mkdir -p "$t"/{bin,run}; chmod 700 "$t/run"
+cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"
+: > "$t/slow-calls"
+cat > "$t/bin/nexus-agent" <<EOF
+#!/bin/sh
+echo "\$*" >> "$t/slow-calls"
+echo claude
+EOF
+cat > "$t/bin/nexus-state" <<'EOF'
+#!/bin/sh
+echo failed=0
+EOF
+cat > "$t/bin/pacman" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$t/bin/"*
+cat > "$t/shell/shell.qml" <<'EOF'
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+ShellRoot {
+  id: root
+  property int phase: 0
+  property bool init: Sys.screenOn
+  FileView { id: log; path: Quickshell.env("T") + "/slow-calls"; watchChanges: true; blockLoading: true; onFileChanged: reload() }
+  function count() { log.reload(); const s = log.text().trim(); return s ? s.split("\n").length : 0 }
+  Timer {
+    interval: 250; repeat: true; running: true
+    onTriggered: {
+      if (root.phase === 0) {
+        if (root.count() >= 1) {
+          root.phase = 1
+          Sys.screenOn = false
+          Sys.screenOn = true
+          Sys.screenOn = false
+          Sys.screenOn = true
+        }
+      } else if (root.phase === 1) {
+        root.phase = 2
+      } else if (root.phase === 2) {
+        const n = root.count()
+        if (n !== 1) { console.log("FAIL: slow ran on recent screen-on, count=" + n); Qt.exit(1); return }
+        root.phase = 3
+        Sys._slowAt = Date.now() - 3600001
+        Sys.screenOn = false
+        Sys.screenOn = true
+      } else if (root.phase === 3) {
+        root.phase = 4
+      } else if (root.phase === 4) {
+        const n = root.count()
+        if (n !== 2) { console.log("FAIL: slow did not run after >1h screen-on, count=" + n); Qt.exit(1); return }
+        console.log("SYS SLOW OK")
+        Qt.exit(0)
+      }
+    }
+  }
+}
+EOF
+env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE T="$t" PATH="$t/bin:/usr/bin" HOME="$t" XDG_RUNTIME_DIR="$t/run" QT_QPA_PLATFORM=offscreen NEXUS_TEST=1 \
+  dbus-run-session --config-file=test/bus.conf -- timeout 15 qs -p "$t/shell/shell.qml" >"$t/log" 2>&1 || true
+grep -q "SYS SLOW OK" "$t/log" || { cat "$t/log"; echo "FAIL: sys-slow"; exit 1; }
+echo "sys-slow: ok"

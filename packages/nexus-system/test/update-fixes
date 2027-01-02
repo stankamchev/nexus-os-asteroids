@@ -1,0 +1,74 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for nexus-update check permissions, undo keeping new apps, and busy exit code/output.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "${1:-}" != in ]; then
+  exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /var/lib --tmpfs /var/cache bash test/update-fixes in
+fi
+mkdir -p /tmp/bin /var/lib/nexus /var/lib/pacman/local /var/cache/pacman/pkg
+export PATH=/tmp/bin:/usr/bin
+
+cat > /tmp/bin/pacman <<'P'
+#!/bin/bash
+echo "$*" >> /tmp/calls
+if [[ $1 == --dbpath ]]; then
+  db=$2
+  shift 2
+  if [[ $1 == -Sy ]]; then
+    stat -c '%a' "$db" > /tmp/db-mode
+    [[ -d "$db/sync" ]] && stat -c '%a' "$db/sync" > /tmp/sync-mode || true
+  fi
+  exit 0
+fi
+case $1 in
+  -Q)  cat /tmp/installed ;;
+  -Qq) awk '{print $1}' /tmp/installed ;;
+  -Qu) ;;
+  -U|-R) ;;
+esac
+P
+printf '#!/bin/bash\nexit 0\n' > /tmp/bin/unshare
+chmod 755 /tmp/bin/*
+
+fail() { echo "FAILED: $1 (code=$code) out=[$out]"; [[ -f /tmp/calls ]] && cat /tmp/calls; exit 1; }
+run_u() { : > /tmp/calls; code=0; out=$(bash root/usr/bin/nexus-update "$@" 2>&1) || code=$?; }
+
+# Point 4: check opens its temporary db directory (755) so pacman's DownloadUser (alpm) can traverse it
+(
+  umask 0077
+  rm -f /tmp/db-mode /tmp/sync-mode
+  run_u check
+  [[ $code = 0 ]] || fail "check exits 0"
+  [[ "$(cat /tmp/db-mode 2>/dev/null)" == "755" ]] || fail "check dbpath mode must be 755, got $(cat /tmp/db-mode 2>/dev/null)"
+  if [[ -f /tmp/sync-mode ]]; then
+    [[ "$(cat /tmp/sync-mode)" == "755" ]] || fail "check dbpath/sync mode must be 755, got $(cat /tmp/sync-mode)"
+  fi
+)
+
+# Point 5: undo lists packages installed since the last update, and never removes them
+printf 'x 1-1\n' > /var/lib/nexus/last-update
+printf 'x 2-1\nmy-app 1-1\n' > /tmp/installed
+: > /var/cache/pacman/pkg/x-1-1-any.pkg.tar.zst
+run_u undo
+[[ $code = 0 ]] || fail "undo with upgraded + added package"
+[[ $out == *"my-app"* ]] || fail "undo must list packages installed since last update"
+! grep -q '^-R' /tmp/calls || fail "undo must never run pacman -R on added packages"
+grep -q '^-U /var/cache/pacman/pkg/x-1-1-any.pkg.tar.zst' /tmp/calls || fail "undo must still restore old package"
+
+# Point 5b: undo when ONLY new apps were installed since the last update
+printf 'x 1-1\nmy-app 1-1\n' > /tmp/installed
+run_u undo
+[[ $code != 0 && $out == *"my-app"* && $out == *"nothing to put back"* ]] || fail "undo with only added packages must list them and do nothing"
+! grep -q '^-R' /tmp/calls || fail "undo must never run pacman -R when only new packages exist"
+
+# Point 6: during a repair, first line and exit code 75 stay exact for both "" and "try"
+exec 8>/run/nexus-check.lock; flock -n 8
+run_u
+first=$(printf '%s\n' "$out" | head -1)
+[[ $code = 75 && $first == "Another change is being made right now. Try again in a minute." ]] || fail "busy update exit 75 and first line"
+run_u try
+first=$(printf '%s\n' "$out" | head -1)
+[[ $code = 75 && $first == "Another change is being made right now. Try again in a minute." ]] || fail "busy try exit 75 and first line"
+
+echo "nexus-update fixes: ok"

@@ -123,6 +123,30 @@ def put_back(folder):
     return left
 
 
+def wait_install(seconds=600):
+    """Wait until pacman is not running. Never interrupt an installation."""
+    for _ in range(seconds):
+        if not installing():
+            return True
+        health.sleep(1)
+    return not installing()
+
+
+def _stop_group(pid, alive, term_wait=5):
+    """End a command's process group, but never while pacman is installing."""
+    for sig, secs in ((signal.SIGTERM, term_wait), (signal.SIGKILL, 2)):
+        if not wait_install() or not alive():
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(pid, sig)
+        with contextlib.suppress(OSError):
+            os.kill(pid, sig)
+        for _ in range(secs):
+            if not alive():
+                return
+            health.sleep(1)
+
+
 def attempt(folder, command, paths=()):
     """Run it and look at the result. Returns its exit code, or BAD once everything is put back."""
     had, was = health.before(), phone.look()
@@ -150,15 +174,7 @@ def attempt(folder, command, paths=()):
             screen = bool(bad)
     except KeyboardInterrupt:
         if p and p.poll() is None:
-            with contextlib.suppress(OSError):
-                os.killpg(p.pid, signal.SIGTERM)
-            try:
-                p.wait(10)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError):
-                    os.killpg(p.pid, signal.SIGKILL)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    p.wait(5)
+            _stop_group(p.pid, lambda: p.poll() is None, term_wait=10)
         bad = [("the command", "it was interrupted")]
     if not bad:
         if not had:
@@ -193,26 +209,15 @@ def settle(folder, lone=True):
     if not os.path.exists(folder + "/pending"):
         return None
     running = lambda: lone and m.get("born") and born(m["pid"]) == m["born"]
-    for _ in range(60):
-        if not running():
-            break
-        health.sleep(1)
-    if running():
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            with contextlib.suppress(OSError):
-                os.killpg(m["pid"], sig)
-            with contextlib.suppress(OSError):
-                os.kill(m["pid"], sig)
-            for _ in range(5 if sig == signal.SIGTERM else 2):
-                if not running():
-                    break
-                health.sleep(1)
+    if wait_install():
+        for _ in range(60):
             if not running():
                 break
-    for _ in range(600):  # never into the middle of an installation
-        if not installing():
-            break
-        health.sleep(1)
+            health.sleep(1)
+        if running():
+            _stop_group(m["pid"], running)
+        elif installing():
+            wait_install()
     for where, why in (left := put_back(folder)):
         print(f"not put back: {where}: {why}")
     print(f"{os.path.basename(folder)}: " + ("put back, but not everything" if left else "put back"), flush=True)
