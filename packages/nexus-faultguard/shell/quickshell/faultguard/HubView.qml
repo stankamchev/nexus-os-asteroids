@@ -24,10 +24,10 @@ Item {
       width: parent.width; spacing: 7
       Panel {
         width: parent.width; height: 226; title: "OS INTEGRITY & FEEDBACK LOOP"
-        Ring { x: 6; y: 34; width: 206; height: 184; solved: root.s ? root.s.solved : 0; total: root.s ? root.s.total : 0; open: root.s ? root.s.open : 0 }
-        Head { x: 222; y: 34; text: "OS LAYER MATRIX"; font.pixelSize: 11; color: Theme.mist }
+        Ring { x: 4; y: 30; width: 222; height: 192; solved: root.s ? root.s.solved : 0; total: root.s ? root.s.total : 0; open: root.s ? root.s.open : 0 }
+        Head { x: 228; y: 34; text: "OS LAYER MATRIX"; font.pixelSize: 11; color: Theme.mist }
         Column {
-          x: 222; y: 52; width: parent.width - 232; spacing: 5
+          x: 228; y: 52; width: parent.width - 238; spacing: 5
           Repeater {
             model: ["KERNEL", "SYSTEMD", "COREDUMPS", "HYPR", "PACKAGES"]
             Rectangle {
