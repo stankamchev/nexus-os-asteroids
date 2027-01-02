@@ -1,7 +1,9 @@
 #%PAM-1.0
-auth       required                    pam_faillock.so preauth silent deny=10 unlock_time=120
+# Wrong PINs are counted where a restart does not clear them. This runs as the phone's user:
+# that user must be able to create the file there, or nothing is counted at all.
+auth       required                    pam_faillock.so preauth silent deny=10 unlock_time=120 dir=/var/lib/faillock
 auth       [success=1 default=bad]     pam_unix.so try_first_pass
-auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120
+auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120 dir=/var/lib/faillock
 auth       optional                    pam_permit.so
-auth       required                    pam_faillock.so authsucc
+auth       required                    pam_faillock.so authsucc dir=/var/lib/faillock
 account    include                     system-local-login

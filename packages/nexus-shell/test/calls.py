@@ -86,6 +86,46 @@ try:
     nx.p.kill(); before = len(phone.seen); nx = Prog(here + "/../bin/nexus-calls"); nx.until(state(2, "active"), "restart finds the calls")
     assert not [x for x in phone.seen[before:] if "ang" in x]
     phone.send("ims-end"); phone.send("mm-end"); nx.until(state(0), "both over")
+    # a restart in a call keeps and shows its speaker and mute, and sets nothing anew
+    def restart(what, n, **kw):
+        global nx
+        nx.p.kill(); nx.p.wait(); drain(); at = len(phone.seen)
+        nx = Prog(here + "/../bin/nexus-calls"); nx.until(state(n, **kw), what); time.sleep(0.4); drain()
+        return [x for x in phone.seen[at:] if x.startswith("audio ") and x != "audio asked"]
+
+    def drain():
+        while not phone.q.empty(): phone.seen.append(phone.q.get())
+
+    def sound(s):
+        phone.send("sound " + s); phone.until(lambda x: x == "sound set", "the sound is set")
+    for kind in ("ims", "mm"):
+        phone.send(kind + "-in 0899000111"); c = json.loads(nx.until(state(1, "incoming"), "call before a restart"))["calls"][0]
+        nx.send("accept " + c["id"]); nx.until(state(1, "active", muted=False, speaker=False), "answered: earpiece, microphone on")
+        drain(); assert [x for x in phone.seen if x.startswith("audio mode")][-2:] == ["audio mode 0", "audio mode 1"], "one change to the earpiece is enough"
+        nx.send("mute on"); nx.send("speaker on"); nx.until(state(1, "active", muted=True, speaker=True), "muted, on the loudspeaker")
+        assert restart("speaker and mute after a restart", 1, muted=True, speaker=True) == [], "the restart touched the sound of the call"
+        assert all(json.loads(x)["muted"] for x in nx.seen if json.loads(x).get("calls")), "shown as not muted for a moment"
+        nx.send("speaker off"); nx.until(state(1, "active", muted=True, speaker=False), "speaker off")
+        assert restart("only muted", 1, muted=True, speaker=False) == []
+        nx.send("mute off"); nx.until(state(1, "active", muted=False), "the microphone is on again")
+        assert restart("neither", 1, muted=False, speaker=False) == []
+        phone.send(kind + "-end"); phone.until(lambda x: x == "audio mode 0", "the end resets the sound"); nx.until(state(0, muted=False, speaker=False), "over")
+    # the call ended meanwhile: nothing of it is left for the next one
+    sound("1 1 0"); assert restart("no call", 0) == ["audio mode 0"], "the sound of an ended call stays"
+    phone.send("ims-out 0899000111"); nx.until(state(1, "dialing", muted=False, speaker=False), "the next call starts afresh"); phone.until(lambda x: x == "audio mode 1", "on the earpiece")
+    phone.send("ims-end"); nx.until(state(0), "over")
+    phone.until(lambda x: x == "audio mode 0", "normal again")
+    # normal already: left alone, because going there switches on a microphone the owner has off
+    assert restart("nothing to do", 0) == []
+    # the sound service is not there, or has forgotten the call
+    sound("gone"); restart("no call, no sound service", 0); assert nx.p.poll() is None
+    phone.send("ims-in 0899000111"); c = json.loads(nx.until(state(1, "incoming"), "a call without it"))["calls"][0]
+    nx.send("accept " + c["id"]); nx.until(state(1, "active"), "answered without it"); restart("restart without it", 1, muted=False, speaker=False)
+    sound("back"); sound("0 0 1"); assert restart("it was restarted", 1, muted=False, speaker=False) == ["audio mode 1"], "the call gets its sound back"
+    phone.send("ims-end"); phone.until(lambda x: x == "audio mode 0", "normal"); nx.until(state(0), "over")
+    # answered a moment too late: the sound does not stay in the call
+    phone.send("late"); phone.send("ims-in 0899000111"); c = json.loads(nx.until(state(1, "incoming"), "a short call"))["calls"][0]
+    nx.send("accept " + c["id"]); phone.until(lambda x: x == "ims Accept", "answer"); phone.until(lambda x: x == "audio mode 0", "normal, though it never was a call"); nx.until(state(0), "over")
     # two commands in one write are both obeyed
     phone.send("ims-in 0899000111"); c = json.loads(nx.until(state(1, "incoming"), "burst call"))["calls"][0]
     nx.send("accept " + c["id"] + "\nhangup " + c["id"]); phone.until(lambda x: x == "ims HangUp", "both commands"); nx.until(state(0), "burst over")

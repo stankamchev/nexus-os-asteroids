@@ -14,6 +14,10 @@ s keep; is keep "keep"; s boot; is keep "a restart keeps it"
 s try; is try "try after keep"; s boot; is off "trial after keep ends"
 s keep; s off; is off "off"
 grep -q '^\[Autologin\]' <(s try; cat "$t/etc/sddm.conf.d/zz-nexus.conf")
+# Wrong PINs: every line counts in the same place, which survives a restart, and a slip does not lock for long
+[ "$(grep -c '^[^#]*pam_faillock\.so' session/nexus-lock.pam)" = 3 ] && ! grep '^[^#]*pam_faillock\.so' session/nexus-lock.pam | grep -vqE ' dir=/var/lib/faillock( |$)' \
+  || { echo "FAIL: nexus-lock.pam: a pam_faillock line without dir=/var/lib/faillock"; exit 1; }
+[ "$(grep -cE 'pam_faillock\.so (preauth silent|authfail) deny=10 unlock_time=120 ' session/nexus-lock.pam)" = 2 ] || { echo "FAIL: nexus-lock.pam: the limits changed"; exit 1; }
 bash test/agent.sh
 bash test/toggle.sh
 lua test/keys.lua

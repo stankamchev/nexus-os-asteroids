@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Fake imsd, ModemManager and call audio on the session bus.
 Commands on stdin: ims-in NUMBER | ims-out NUMBER | ims-end | mm-in NUMBER | mm-end | answered | changed INTERFACE PROPERTY
+    sound MODE SPEAKER MIC (as the real service counts: MIC 1 is on) | sound gone | sound back
+    late (the caller is gone when the next call is answered)
 Every request it gets is printed."""
 import os
 
@@ -22,7 +24,7 @@ def say(*a):
 
 
 class Ims(dbus.service.Object):
-    calls, n = {}, 0
+    calls, n, late = {}, 0, False
 
     def add(self, number, direction, state):
         Ims.n += 1
@@ -54,7 +56,7 @@ class Ims(dbus.service.Object):
 
     @dbus.service.method(IMS, "s", "")
     def Accept(self, uni):
-        say("ims Accept"); self.to(uni, "active")
+        say("ims Accept"); self.to(uni, "terminated" if self.late else "active"); self.late = False
 
     @dbus.service.method(IMS, "s", "")
     def HangUp(self, uni):
@@ -108,14 +110,26 @@ class Manager(dbus.service.Object):
 
 
 class Audio(dbus.service.Object):
+    """Like asteroids-call-audio: a repeated call mode keeps speaker and mute."""
+    mode, speaker, mic = 0, 0, 1
+
     @dbus.service.method(AUDIO, "u", "b")
-    def SelectMode(self, m): say("audio mode", int(m)); return True
+    def SelectMode(self, m):
+        say("audio mode", int(m))
+        if not (m == 1 and self.mode == 1):
+            self.mode, self.speaker, self.mic = int(m), 0, 1
+        return True
 
     @dbus.service.method(AUDIO, "b", "b")
-    def EnableSpeaker(self, on): say("audio speaker", int(on)); return True
+    def EnableSpeaker(self, on): say("audio speaker", int(on)); self.speaker = int(on); return True
 
     @dbus.service.method(AUDIO, "b", "b")
-    def MuteMic(self, on): say("audio mute", int(on)); return True
+    def MuteMic(self, on): say("audio mute", int(on)); self.mic = int(not on); return True
+
+    @dbus.service.method(PROPS, "s", "a{sv}")
+    def GetAll(self, _):
+        say("audio asked")
+        return {"AudioMode": dbus.UInt32(self.mode), "SpeakerState": dbus.UInt32(self.speaker), "MicState": dbus.UInt32(self.mic)}
 
 
 class Network(dbus.service.Object):
@@ -149,6 +163,12 @@ def command(w):
     elif w[0] == "mm-in":
         Ims.n += 1
         modem.call = MMCall(f"/org/freedesktop/ModemManager1/Call/{Ims.n}", w[1]); modem.CallAdded(modem.call.path)
+    elif w[0] == "late": ims.late = True
+    elif w[0] == "sound":
+        if w[1] == "gone": bus.release_name(AUDIO)
+        elif w[1] == "back": bus.request_name(AUDIO)
+        else: audio.mode, audio.speaker, audio.mic = map(int, w[1:])
+        say("sound set")
     elif w[0] == "mm-end": modem.call.Hangup()
     elif w[0] == "changed": (network if w[1].startswith(NM) else modem_state).PropertiesChanged(w[1], {w[2]: dbus.UInt32(2)}, [])
 

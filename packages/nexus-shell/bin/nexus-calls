@@ -88,10 +88,13 @@ def contact_name(number, folder=None):
     return _contact_cache["map"].get(want, "")
 
 
-def ask(bus, name, path, iface, method, sig="", args=(), reply=None, what=""):
+def ask(bus, name, path, iface, method, sig="", args=(), reply=None, failed=None):
     """Call without waiting. A service that is missing only gets logged."""
-    bus.call_async(name, path, iface, method, sig, args, reply or (lambda *a: None),
-                   lambda e: log((what or method) + ": " + e.get_dbus_name()))
+    def error(e):
+        log(method + ": " + e.get_dbus_name())
+        if failed:
+            failed()
+    bus.call_async(name, path, iface, method, sig, args, reply or (lambda *a: None), error)
 
 
 class Ringer:
@@ -151,14 +154,17 @@ class Calls:
         self.calls, self.voices = {}, set()
         self.muted = self.speaker = self.near = self.agent = self.talking = self.silenced = False
         self.hold, self.near_claimed, self.last = None, False, None
+        # Calls and their sound live on while this restarts. Until every source has told its
+        # calls, or the first one is found, the sound is as the copy before left it.
+        self.routed, self.unheard = False, {"ims", "mm"}
         for sig, fn in (("CallAdded", self.ims_added), ("CallStateChanged", self.ims_state), ("CallDeleted", self.ims_gone)):
             system.add_signal_receiver(fn, sig, IMS, IMS, IMS_PATH)
         system.add_signal_receiver(self.mm_added, "CallAdded", VOICE, MM)
         system.add_signal_receiver(lambda p: self.drop("mm:" + p), "CallDeleted", VOICE, MM)
         system.add_signal_receiver(self.mm_state, "StateChanged", CALL, MM, path_keyword="path")
         system.add_signal_receiver(self.sensor, "PropertiesChanged", PROPS, SENSOR, SENSOR_PATH)
-        system.watch_name_owner(IMS, lambda o: self.ims_load() if o else self.drop_all("ims:"))
-        system.watch_name_owner(MM, lambda o: self.mm_load() if o else self.drop_all("mm:"))
+        system.watch_name_owner(IMS, lambda o: self.ims_load() if o else self.no_source("ims"))
+        system.watch_name_owner(MM, lambda o: self.mm_load() if o else self.no_source("mm"))
         session.watch_name_owner(AGENT, self.agent_changed)
         system.add_signal_receiver(self.network, "PropertiesChanged", PROPS, NM, NM_PATH, arg0=NM)
         # arg0: the bus then leaves out everything else, such as each change of a signal's strength.
@@ -196,10 +202,23 @@ class Calls:
         for id_ in [i for i in self.calls if i.startswith(prefix)]:
             self.drop(id_)
 
+    def no_source(self, kind):
+        self.drop_all(kind + ":")
+        self.heard(kind)
+
+    def heard(self, kind):
+        """This source has told all its calls. With none at all, no sound of an old call may stay."""
+        if kind in self.unheard:
+            self.unheard.discard(kind)
+            # Only out of a call: going to normal also switches on a microphone the owner has off.
+            if not self.unheard and not self.talking and self.audio_state().get("AudioMode") != 0:
+                ask(self.session, AUDIO, AUDIO_PATH, AUDIO, "SelectMode", "u", (dbus.UInt32(0),))
+
     def ims_load(self):
         def got(calls):
             for c in calls:
                 self.ims_added(c.get("uni", ""), c)
+            self.heard("ims")
         ask(self.system, IMS, IMS_PATH, IMS, "GetCalls", reply=got)
 
     def ims_added(self, uni, p):
@@ -225,15 +244,24 @@ class Calls:
 
     def mm_load(self):
         def got(objects):
-            for path, ifaces in objects.items():
-                for call in ifaces.get(VOICE, {}).get("Calls", []):
-                    self.mm_added(call)
+            found = [call for ifaces in objects.values() for call in ifaces.get(VOICE, {}).get("Calls", [])]
+            left = set(found)
+
+            def told(call):
+                left.discard(call)
+                if not left:
+                    self.heard("mm")
+            for call in found:
+                self.mm_added(call, lambda call=call: told(call))
+            if not found:
+                self.heard("mm")
         ask(self.system, MM, MM_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", reply=got)
 
-    def mm_added(self, path):
+    def mm_added(self, path, told=lambda: None):
         def got(p):
             self.put("mm:" + path, p.get("Number"), int(p.get("Direction", 0)) == 1, MM_STATES.get(int(p.get("State", 0)), "dialing"))
-        ask(self.system, MM, path, PROPS, "GetAll", "s", (CALL,), got)
+            told()
+        ask(self.system, MM, path, PROPS, "GetAll", "s", (CALL,), got, told)
 
     def mm_state(self, _old, new, _reason, path=None):
         c = self.calls.get("mm:" + path)
@@ -251,11 +279,14 @@ class Calls:
         if talking != self.talking:
             self.talking = talking
             if not talking:
-                self.audio("SelectMode", dbus.UInt32(0))
-                self.muted = self.speaker = False
-            elif not self.speaker:
-                self.audio("SelectMode", dbus.UInt32(1))
+                self.unroute()
+            elif self.unheard:
+                self.take_over()
+            else:
+                self.route()
             self.proximity(talking)
+        elif self.routed and not self.calls:  # answered, but the caller was gone already
+            self.unroute()
         ring = "incoming" in states and not talking and not self.agent and not self.silenced
         self.ringer.start() if ring else self.ringer.stop()
         self.inhibit(bool(states))
@@ -264,6 +295,34 @@ class Calls:
         if line != self.last:
             self.last = line
             self.out(line)
+
+    def route(self):
+        """The sound of a new call: earpiece, microphone on. Once is enough, and again if it failed."""
+        if not self.routed:
+            self.muted = self.speaker = False
+            self.routed = self.audio("SelectMode", dbus.UInt32(1))
+
+    def unroute(self):
+        self.audio("SelectMode", dbus.UInt32(0))
+        self.routed = self.muted = self.speaker = False
+
+    def take_over(self):
+        """A call that was there before this program: keep and show its speaker and mute."""
+        self.unheard.clear()
+        state = self.audio_state()
+        if state.get("AudioMode") == 1:
+            self.routed = True
+            self.speaker, self.muted = state.get("SpeakerState") == 1, state.get("MicState") == 0  # 0: the microphone is off
+        else:
+            self.route()
+
+    def audio_state(self):
+        """What the sound is set to; empty if nobody tells. It waits, so that no press of a button comes in between."""
+        try:
+            return {str(k): int(v) for k, v in self.session.call_blocking(AUDIO, AUDIO_PATH, PROPS, "GetAll", "s", (AUDIO,), timeout=2).items()}
+        except (dbus.DBusException, TypeError, ValueError) as e:
+            log("sound state: " + (e.get_dbus_name() if isinstance(e, dbus.DBusException) else type(e).__name__))
+            return {}
 
     def audio(self, method, arg):
         try:
@@ -306,7 +365,7 @@ class Calls:
             # The earpiece must be selected before the voice starts.
             self.ringer.stop()
             self.silenced = True
-            self.audio("SelectMode", dbus.UInt32(1))
+            self.route()
             others = any(o["state"] == "active" for o in self.calls.values())
             if id_.startswith("mm:") and others:
                 self.mm_voice("HoldAndAccept")
@@ -332,7 +391,7 @@ class Calls:
         def failed(e):
             log(method + ": " + e.get_dbus_name())
             if method == "Accept" and not self.talking:
-                self.audio("SelectMode", dbus.UInt32(0))
+                self.unroute()
         if kind == "ims":
             target, args = (IMS, IMS_PATH, IMS, method), (ref,) + args
         else:
