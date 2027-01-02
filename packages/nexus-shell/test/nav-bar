@@ -42,6 +42,6 @@ cat test/nav-bar.qml; } > "$t/shell/shell.qml"
 python3 test/fake-hyprland.py "$h" "$t/sent" 2>"$t/asked" & fake=$!
 for _ in {1..50}; do [ -S "$h/.socket2.sock" ] && break; sleep 0.1; done
 env -u WAYLAND_DISPLAY -u DISPLAY HYPRLAND_INSTANCE_SIGNATURE=test T="$t" PATH="$t/bin:/usr/bin" HOME="$t" XDG_RUNTIME_DIR="$t/run" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software NEXUS_TEST=1 \
-  dbus-run-session --config-file=test/bus.conf -- timeout 30 qs -p "$t/shell/shell.qml" >"$t/log" 2>&1 || true
+  dbus-run-session --config-file=test/bus.conf -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS exec timeout 30 qs -p "$T/shell/shell.qml"' >"$t/log" 2>&1 || true
 if ! grep -q "NAV BAR DONE" "$t/log" || grep -qE 'FAILED|TypeError|ReferenceError' "$t/log"; then tail -30 "$t/log"; echo "--- sent"; cat "$t/sent"; echo "FAIL: nav-bar"; exit 1; fi
 echo "nav-bar: $(grep -c STEP "$t/log") steps passed"

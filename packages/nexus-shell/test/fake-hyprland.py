@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 # Stands in for Hyprland's two sockets: fake-hyprland.py FOLDER LOG
 # Answers what Quickshell asks, writes down every dispatch and carries out a focus.
-# The test's own order "dispatch test:1,3,5@3" sets the workspaces and the focused one.
-import json, os, re, selectors, socket, sys
+# The test's own orders: "dispatch test:1,3,5@3#7" sets the workspaces and the focused one,
+# "dispatch test:#7" changes nothing. Both end with the event "testready>>7": whatever was
+# asked before has then been carried out and told. SLOW=0.05 answers and tells that much later.
+import json, os, re, selectors, socket, sys, time
 
 folder, log = sys.argv[1:]
 ids, now, listeners = [1], 1, []
+slow = float(os.environ.get("SLOW") or 0)
 
 
 def listen(name):
@@ -21,8 +24,12 @@ def workspace(i):
 
 
 def tell(*lines):
-    for c in listeners:
-        c.sendall("".join(l + "\n" for l in lines).encode())
+    time.sleep(slow)
+    for c in listeners[:]:
+        try:
+            c.sendall("".join(l + "\n" for l in lines).encode())
+        except OSError:  # it has gone
+            listeners.remove(c)
 
 
 def focus(i):
@@ -47,13 +54,14 @@ def answer(ask):
         return json.dumps({"configProvider": "lua"})
     if "dispatch" in ask:
         order = ask.split("dispatch ", 1)[1]
-        m = re.match(r"test:([-\d,]+)@(-?\d+)", order)
+        m = re.fullmatch(r"test:(?:([-\d,]+)@(-?\d+))?#(\d+)", order)
         if m:
-            new = [int(i) for i in m[1].split(",")]
-            old, ids = ids, new
-            tell(*(f"createworkspacev2>>{i},{i}" for i in new if i not in old))
-            focus(int(m[2]))
-            tell(*(f"destroyworkspacev2>>{i},{i}" for i in old if i not in new))
+            if m[1]:
+                old, ids = ids, [int(i) for i in m[1].split(",")]
+                tell(*(f"createworkspacev2>>{i},{i}" for i in ids if i not in old))
+                focus(int(m[2]))
+                tell(*(f"destroyworkspacev2>>{i},{i}" for i in old if i not in ids))
+            tell(f"testready>>{m[3]}")
             return "ok"
         with open(log, "a") as f:
             f.write(order + "\n")
@@ -78,4 +86,9 @@ while True:
             ask = c.recv(4096).decode()
             if os.environ.get("TRACE"):
                 print(repr(ask), file=sys.stderr, flush=True)
-            c.sendall(answer(ask).encode())
+            reply = answer(ask)
+            time.sleep(slow)
+            try:
+                c.sendall(reply.encode())
+            except OSError:
+                pass
