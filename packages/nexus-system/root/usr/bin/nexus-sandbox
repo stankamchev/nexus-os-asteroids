@@ -124,8 +124,8 @@ cleanup() {
 
 forward_sig() {
   local sig=$1 target=
-  if [[ -n $info_child && -r "/proc/$info_child/task/$info_child/children" ]]; then
-    read -r target _ < "/proc/$info_child/task/$info_child/children" || true
+  if [[ -n $info_child ]]; then
+    target=$(pgrep -o -P "$info_child" 2>/dev/null || true)
   fi
   if [[ -n $target ]]; then
     kill -"$sig" "$target" 2>/dev/null || true

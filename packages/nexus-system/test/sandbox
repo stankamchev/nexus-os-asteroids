@@ -243,6 +243,17 @@ mixed_err=$("$SB" --profile brave -- touch "$HOME/Downloads/must-not-run" 2>&1) 
 [[ "$mixed_err" == *"unsandboxed"* ]] || { echo "FAIL: expected clear mixed-lock message, got: $mixed_err" >&2; exit 1; }
 rm -f "$HOME/.config/BraveSoftware/Brave-Browser/SingletonLock" "$HOME/.config/BraveSoftware/Brave-Browser/SingletonSocket"
 
+# 3b. Custom --user-data-dir= mixed-lock refusal while default profile still starts
+mkdir -p "$t/custom-profile"
+ln -s "$(hostname)-$$" "$t/custom-profile/SingletonLock"
+ln -s "$mixed_tmp/SingletonSocket" "$t/custom-profile/SingletonSocket"
+rc=0
+custom_err=$("$SB" --profile brave -- touch "$HOME/Downloads/must-not-run-custom" "--user-data-dir=$t/custom-profile" 2>&1) || rc=$?
+[[ $rc -eq 75 ]] || { echo "FAIL: custom --user-data-dir mixed lock should exit 75, got $rc ($custom_err)" >&2; exit 1; }
+[[ ! -e "$HOME/Downloads/must-not-run-custom" ]] || { echo "FAIL: command ran despite custom --user-data-dir mixed lock" >&2; exit 1; }
+"$SB" --profile brave -- true
+rm -rf "$t/custom-profile"
+
 # 4. Single-instance Chromium-style SingletonSocket symlink into profile-scoped /tmp
 sock_link="$HOME/.config/BraveSoftware/Brave-Browser/SingletonSocket"
 sock_ready="$HOME/.config/BraveSoftware/sock-ready"

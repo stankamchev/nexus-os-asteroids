@@ -6,3 +6,6 @@ image/gif=org.gnome.Loupe.desktop;
 image/webp=org.gnome.Loupe.desktop;
 image/bmp=org.gnome.Loupe.desktop;
 image/tiff=org.gnome.Loupe.desktop;
+text/html=nexus-browser.desktop;
+x-scheme-handler/http=nexus-browser.desktop;
+x-scheme-handler/https=nexus-browser.desktop;

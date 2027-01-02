@@ -74,12 +74,23 @@ for forbidden in (
     assert forbidden not in p, f"policy must not set {forbidden}"
 PY
 
-# 6. bubblewrap and xdg-dbus-proxy must be hard depends in PKGBUILD
+# 6. bubblewrap, xdg-dbus-proxy, and procps-ng must be hard depends in PKGBUILD
 bash -c '
   source PKGBUILD
   has() { local x; for x in "${depends[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
   has bubblewrap || { echo "FAIL: bubblewrap missing from depends" >&2; exit 1; }
   has xdg-dbus-proxy || { echo "FAIL: xdg-dbus-proxy missing from depends" >&2; exit 1; }
+  has procps-ng || { echo "FAIL: procps-ng missing from depends" >&2; exit 1; }
 '
+
+# 7. hyprland-mimeapps.list routes web links through nexus-browser.desktop while keeping Loupe
+ma=root/etc/xdg/hyprland-mimeapps.list
+for line in \
+  "image/png=org.gnome.Loupe.desktop;" \
+  "text/html=nexus-browser.desktop;" \
+  "x-scheme-handler/http=nexus-browser.desktop;" \
+  "x-scheme-handler/https=nexus-browser.desktop;"; do
+  grep -qx "$line" "$ma" || { echo "FAIL: missing '$line' in $ma" >&2; exit 1; }
+done
 
 echo "nexus-system hardening: ok"
