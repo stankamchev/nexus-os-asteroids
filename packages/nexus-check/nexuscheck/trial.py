@@ -94,6 +94,8 @@ def pending():
 
 def tidy(folder):
     """Nothing stays that could be undone twice."""
+    if os.path.exists(folder + "/pending"):
+        return
     m = repair.read(folder)
     if not m or m["state"] == "open" or m.get("failed"):
         return  # the only copies of something
@@ -182,6 +184,13 @@ def attempt(folder, command, paths=()):
         unmark(folder)
         os.close(lock)
         return code
+    if installing():
+        wait_install()
+    if installing():
+        with contextlib.suppress(OSError):
+            print("\npacman is still running; leaving the undo pending so it finishes once pacman exits.", flush=True)
+        os.close(lock)
+        return repair.BAD
     left = put_back(folder)  # first, because printing fails if the window is gone
     unmark(folder)
     if screen:
@@ -218,6 +227,9 @@ def settle(folder, lone=True):
             _stop_group(m["pid"], running)
         elif installing():
             wait_install()
+    if installing():
+        print(f"{os.path.basename(folder)}: pacman is still running, leaving undo pending", flush=True)
+        return None
     for where, why in (left := put_back(folder)):
         print(f"not put back: {where}: {why}")
     print(f"{os.path.basename(folder)}: " + ("put back, but not everything" if left else "put back"), flush=True)
@@ -251,8 +263,10 @@ def leftovers(boot=False):
         lock = take(folder + "/runner")
         if lock is None:
             return False
-        settle(folder, lone=not boot)
+        had = settle(folder, lone=not boot)
         os.close(lock)
+        if had is None and os.path.exists(folder + "/pending"):
+            return False
     return True
 
 

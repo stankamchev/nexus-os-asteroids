@@ -117,16 +117,17 @@ try:
             return types.SimpleNamespace(returncode=0, stdout="1 1000 alice seat0\n")
         if cmd[:2] == ["loginctl", "show-session"]:
             return types.SimpleNamespace(returncode=0, stdout="Type=wayland\nActive=yes\nLockedHint=no\n")
-        if "nexus-ipc" in cmd:
+        if "quickshell" in cmd:
             return types.SimpleNamespace(returncode=ipc_result["rc"], stdout=ipc_result["out"])
         return types.SimpleNamespace(returncode=0, stdout="")
 
     nfc.subprocess = types.SimpleNamespace(run=fake_run, SubprocessError=subprocess.SubprocessError)
     nfc.last.update(uri=None, time=0.0); calls.clear()
     nfc.open_uri("https://example.com")
-    ipc_cmds = [c for c in calls if "nexus-ipc" in c]
+    ipc_cmds = [c for c in calls if "quickshell" in c]
     open_cmds = [c for c in calls if "xdg-open" in c]
     assert ipc_cmds and "--machine=alice@.host" in ipc_cmds[0] and "--user" in ipc_cmds[0] and "--pipe" in ipc_cmds[0], f"bad ipc call: {calls}"
+    assert "--any-display" in ipc_cmds[0] and ipc_cmds[0][-5:] == ["-p", "/usr/share/nexus/shell", "call", "nexus", "status"], f"bad ipc args: {ipc_cmds}"
     assert open_cmds == [["systemd-run", "--quiet", "--collect", "--machine=alice@.host", "--user", "xdg-open", "https://example.com"]], f"bad xdg-open call: {open_cmds}"
     ipc_result.update(rc=0, out='warning\n{"screen":true,"locked":false}\n')
     nfc.last.update(uri=None, time=0.0); calls.clear()

@@ -69,7 +69,9 @@ def shell_unlocked(user):
     try:
         res = subprocess.run(
             ["systemd-run", "--quiet", "--collect", "--pipe",
-             f"--machine={user}@.host", "--user", "nexus-ipc", "status"],
+             f"--machine={user}@.host", "--user",
+             "quickshell", "ipc", "--any-display", "-p", "/usr/share/nexus/shell",
+             "call", "nexus", "status"],
             capture_output=True, text=True, timeout=4, check=False)
     except (OSError, subprocess.SubprocessError):
         return False

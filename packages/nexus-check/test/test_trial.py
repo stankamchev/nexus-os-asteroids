@@ -479,12 +479,20 @@ def test_settle_waits_for_pacman_before_killing(root, clock, monkeypatch):
     with open(folder2 + "/pending", "w") as f:
         json.dump({"had": [], "pid": 424243, "born": "b2"}, f)
     sent = []
-    monkeypatch.setattr(trial, "installing", lambda: True)
+    still_installing = [True]
+    monkeypatch.setattr(trial, "installing", lambda: still_installing[0])
     monkeypatch.setattr(trial, "born", lambda pid: "b2" if pid == 424243 else "")
     monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(("killpg", sig)))
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", sig)))
-    trial.settle(folder2)
+    assert trial.settle(folder2) is None
     assert sent == [], f"must never signal while pacman installs: {sent}"
+    assert os.path.exists(folder2 + "/pending"), "safety mark must stay while pacman is still installing"
+    assert now(root) != OLD, "must not undo while pacman is still installing"
+    assert trial.leftovers() is False
+    still_installing[0] = False
+    monkeypatch.setattr(trial, "born", lambda pid: "")
+    assert trial.settle(folder2) == set()
+    assert not os.path.exists(folder2 + "/pending") and now(root) == OLD
 
 
 def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
@@ -529,9 +537,16 @@ def test_ctrl_c_waits_for_pacman_before_killing(root, clock, monkeypatch):
 
     proc2 = FakeProc()
     sent = []
+    undid = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: proc2)
     monkeypatch.setattr(trial, "installing", lambda: True)
+    monkeypatch.setattr(trial, "put_back", lambda f: undid.append(f) or [])
     monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(("killpg", sig)))
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", sig)))
-    assert trial.attempt(str(root / "root/try-int2"), "true") == repair.BAD
+    folder_int2 = str(root / "root/try-int2")
+    assert trial.attempt(folder_int2, "true") == repair.BAD
     assert sent == [], f"must never signal while pacman installs: {sent}"
+    assert undid == [], f"must not run put_back while pacman installs: {undid}"
+    assert os.path.exists(folder_int2 + "/pending"), "safety mark must stay while pacman is still installing"
+    trial.tidy(folder_int2)
+    assert os.path.exists(folder_int2 + "/pending"), "tidy must keep folder while pending mark exists"

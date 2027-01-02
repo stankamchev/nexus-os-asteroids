@@ -57,6 +57,15 @@ ShellRoot {
       } else if (root.phase === 4) {
         const n = root.count()
         if (n !== 2) { console.log("FAIL: slow did not run after >1h screen-on, count=" + n); Qt.exit(1); return }
+        root.phase = 5
+        Sys._slowAt = Date.now() + 3600000
+        Sys.screenOn = false
+        Sys.screenOn = true
+      } else if (root.phase === 5) {
+        root.phase = 6
+      } else if (root.phase === 6) {
+        const n = root.count()
+        if (n !== 3) { console.log("FAIL: slow did not recover after backward clock jump, count=" + n); Qt.exit(1); return }
         console.log("SYS SLOW OK")
         Qt.exit(0)
       }

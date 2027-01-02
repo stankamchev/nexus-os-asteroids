@@ -170,7 +170,7 @@ Singleton {
   function runSlow() {
     const now = Date.now()
     if (slow.running) return
-    if (_slowAt > 0 && now - _slowAt < slowEvery) {
+    if (_slowAt > 0 && now >= _slowAt && now - _slowAt < slowEvery) {
       slowTimer.interval = Math.max(1000, slowEvery - (now - _slowAt))
       return
     }
