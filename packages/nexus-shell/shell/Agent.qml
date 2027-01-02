@@ -8,6 +8,7 @@ PanelWindow {
   property bool open: false
   property alias notes: view.notes
   readonly property string header: view.header
+  function focusInput() { view.input.forceActiveFocus() }
   visible: open; color: "transparent"
   anchors { top: true; bottom: true; left: true; right: true }
   exclusionMode: ExclusionMode.Normal

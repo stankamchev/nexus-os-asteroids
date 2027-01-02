@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Presses the real buttons of the bottom bar, cut out of shell.qml, in front of a made-up Hyprland.
+set -eu
+cd "$(dirname "$0")/.."
+t=$(mktemp -d); trap 'kill ${fake:-} 2>/dev/null || true; rm -rf "$t"' EXIT
+mkdir -p "$t"/{bin,run/hypr/test}; chmod 700 "$t/run"; h=$t/run/hypr/test
+cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"; real=$t/real.qml; mv "$t/shell/shell.qml" "$real"
+for n in nexus-agent nexus-state nexus-calls; do printf '#!/bin/sh\n' > "$t/bin/$n"; chmod +x "$t/bin/$n"; done
+# The bar's buttons, and the functions they call
+row=$(sed -n '/^    id: navBar$/,/^  }$/p' "$real" | sed -n '/^    Row {$/,/^    }$/p')
+functions=$(grep -E '^  (readonly property bool atHome|function (closeAll|step)\()' "$real")
+[ -n "$row" ] && [ -n "$functions" ] || { echo "FAIL: nav-bar: the bar was not found in shell.qml"; exit 1; }
+# The other ways back and to the recent apps stay.
+for s in 'if (edge.far >= 1) root.back()' 'function back(): void { root.back() }' 'function recents(): void {' 'values.filter(w => w.id > 0).sort((a, b) => a.id - b.id)'; do
+  grep -qF "$s" "$real" || { echo "FAIL: nav-bar: missing in shell.qml: $s"; exit 1; }
+done
+{ cat <<'X'
+import QtQuick
+import QtTest
+import Quickshell
+import Quickshell.Hyprland
+ShellRoot {
+  id: root
+X
+echo "$functions"
+cat <<'X'
+  property int closedApp: 0
+  function closeApp() { closedApp++ }
+  function back() { console.log("FAILED: a button still goes back") }
+  component Sheet: QtObject { property bool open: false; function close() { open = false } }
+  Sheet { id: detail } Sheet { id: shade } Sheet { id: launcher } Sheet { id: recents } Sheet { id: power } Sheet { id: agent }
+  readonly property var sheets: [detail, shade, launcher, recents, power, agent]
+  function shut() { return sheets.every(s => !s.open) }
+  FloatingWindow {
+    implicitWidth: 405; implicitHeight: 34
+    Item { id: bar; anchors.fill: parent
+X
+echo "$row"
+cat test/nav-bar.qml; } > "$t/shell/shell.qml"
+: > "$t/sent"
+python3 test/fake-hyprland.py "$h" "$t/sent" 2>"$t/asked" & fake=$!
+for _ in {1..50}; do [ -S "$h/.socket2.sock" ] && break; sleep 0.1; done
+env -u WAYLAND_DISPLAY -u DISPLAY HYPRLAND_INSTANCE_SIGNATURE=test T="$t" PATH="$t/bin:/usr/bin" HOME="$t" XDG_RUNTIME_DIR="$t/run" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software NEXUS_TEST=1 \
+  dbus-run-session --config-file=test/bus.conf -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS exec timeout 30 qs -p "$T/shell/shell.qml"' >"$t/log" 2>&1 || true
+if ! grep -q "NAV BAR DONE" "$t/log" || grep -qE 'FAILED|TypeError|ReferenceError' "$t/log"; then tail -30 "$t/log"; echo "--- sent"; cat "$t/sent"; echo "FAIL: nav-bar"; exit 1; fi
+echo "nav-bar: $(grep -c STEP "$t/log") steps passed"

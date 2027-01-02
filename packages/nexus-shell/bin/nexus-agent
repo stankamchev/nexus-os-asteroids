@@ -40,6 +40,99 @@ state() {
 active() { local a; a=$(cat "$file" 2>/dev/null) && tool "$a" >/dev/null && runs "$a" && echo "$a"; }
 use() { mkdir -p "${file%/*}" && echo "$1" > "$file.new" && mv "$file.new" "$file"; }
 terminal() { exec foot -c "${NEXUS_SHARE:-/usr/share/nexus}/foot.ini" -a nexus-agent -T "AGENT_CLI // NEXUS-OS" "$@"; }
+# The agents ask whether they may work in this folder. It is always the owner's own, so the
+# answer goes where each keeps it. What an agent may do there is still asked every time.
+# A file that cannot be understood stays as it is. OpenCode does not ask.
+trust() {
+  python3 - "$1" 2>/dev/null <<'P'
+import json, os, sys, tempfile, tomllib
+
+home = os.environ["HOME"]
+dirs = list(dict.fromkeys([os.path.normpath(home), os.path.realpath(home)]))
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write(path, text):
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, new = tempfile.mkstemp(prefix=".nexus-", dir=os.path.dirname(path))  # 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            os.chmod(new, os.stat(path).st_mode & 0o777)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+
+
+def edit_json(path, change):
+    text = read(path)
+    data = json.loads(text) if text else {}
+    if change(data):
+        write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def claude(data):
+    projects = data.setdefault("projects", {})
+    new = [d for d in dirs if projects.setdefault(d, {}).get("hasTrustDialogAccepted") is not True]
+    for d in new:
+        projects[d]["hasTrustDialogAccepted"] = True
+    return new
+
+
+def agy(data):
+    trusted = data.setdefault("trustedWorkspaces", [])
+    new = [d for d in dirs if d not in trusted]
+    trusted.extend(new)
+    return new
+
+
+def codex(path):
+    text = read(path)
+    want = tomllib.loads(text)
+    for d in dirs:
+        project = want.setdefault("projects", {}).setdefault(d, {})
+        if "trust_level" in project:  # also a "no" of the owner's: it does not ask again either
+            continue
+        project["trust_level"] = "trusted"
+        lines = text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            try:
+                if line.startswith("[") and tomllib.loads(line) == {"projects": {d: {}}}:
+                    lines[i] = line.rstrip("\r\n") + '\ntrust_level = "trusted"\n'
+                    text = "".join(lines)
+                    break
+            except tomllib.TOMLDecodeError:
+                pass
+        else:
+            text += ("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "")
+            text += f'[projects.{json.dumps(d, ensure_ascii=False)}]\ntrust_level = "trusted"\n'
+    # Only if exactly this was added, whatever way the file is written in
+    if text != read(path) and tomllib.loads(text) == want:
+        write(path, text)
+
+
+env = os.environ.get
+if sys.argv[1] == "claude":
+    edit_json(os.path.join(env("CLAUDE_CONFIG_DIR") or home, ".claude.json"), claude)
+elif sys.argv[1] == "agy":
+    edit_json(os.path.join(home, ".gemini/antigravity-cli/settings.json"), agy)
+elif sys.argv[1] == "codex":
+    codex(os.path.join(env("CODEX_HOME") or os.path.join(home, ".codex"), "config.toml"))
+P
+  return 0
+}
 
 cmd=${1:-} name=${2:-}
 case $cmd in
@@ -81,6 +174,7 @@ esac
 
 agent=$(active) || { nexus-ipc details agent; exit 1; }
 cd "$HOME" || exit 1
+trust "$agent"
 [[ -n $cmd ]] || terminal "$agent"
 case $agent in
   opencode) terminal opencode --prompt "$cmd" ;;

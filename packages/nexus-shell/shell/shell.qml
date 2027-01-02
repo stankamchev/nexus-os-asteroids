@@ -32,6 +32,7 @@ ShellRoot {
     else if (Calls.shown && !Calls.hidden) Calls.hidden = true
     else if (!atHome) { const t = ToplevelManager.activeToplevel; goBack.command = ["nexus-back", t ? t.appId : ""]; goBack.running = true }
   }
+  function step(dir) { if (!Sys.locked) { closeAll(); Sys.stepWorkspace(dir) } }
   function closeApp() { const t = ToplevelManager.activeToplevel; if (!atHome && t) { Sys.say("CLOSED"); t.close() } }
   Process { id: goBack; stdout: StdioCollector { onStreamFinished: if (text.trim() === "home") Sys.home() } }
   // An app that ends leaves an empty screen: return home.
@@ -58,6 +59,13 @@ ShellRoot {
     function wake(): void { root.wake() }
     function home(): void { if (!Sys.locked) { root.closeAll(); Sys.home() } }
     function agent(): void { const o = agent.open; root.closeAll(); if (!o && !Sys.locked) root.openAgent() }
+    // The Essential Key: the same as the microphone on the home screen, and once more to stop.
+    // Nothing new starts behind an alarm or a call, which cover the screen.
+    function voice(): void {
+      if (Sys.locked || !Sys.listening && (Alarms.up || Calls.shown && !Calls.hidden)) return
+      if (!agent.open) root.openAgent()
+      if (Sys.agent !== "" || Sys.canDo) { agent.focusInput(); Sys.toggleVoice() }
+    }
     function launcher(): void { const o = launcher.open; root.closeAll(); launcher.open = !o && !Sys.locked }
     function recents(): void { const o = recents.open; root.closeAll(); recents.open = !o && !Sys.locked }
     function shade(): void { const o = shade.open; root.closeAll(); shade.open = !o && !Sys.locked }
@@ -236,7 +244,7 @@ ShellRoot {
       Row {
         visible: !agent.open && Sys.toast === "" && !Calls.hidden; x: bar.tall ? 52 : 42; y: bar.tall ? 7 : 11; spacing: 4
         Repeater {
-          model: Hyprland.workspaces.values.filter(w => w.id > 0).slice(0, 3)
+          model: Hyprland.workspaces.values.filter(w => w.id > 0).sort((a, b) => a.id - b.id).slice(0, 3)
           Chip { required property var modelData; required property int index; readonly property bool here: Hyprland.focusedWorkspace === modelData; text: (here ? "NAV-0" : "0") + (index + 1); border.color: here ? Theme.amber : Theme.dim }
         }
       }
@@ -268,7 +276,7 @@ ShellRoot {
     }
   }
 
-  // Back (hold: close the app), home (on the home screen: all apps), recent apps
+  // Previous screen (hold: close the app), home (on the home screen: all apps; hold: recent apps), next screen
   PanelWindow {
     id: navBar
     implicitHeight: 34; color: root.atHome && !detail.open ? "transparent" : Theme.base
@@ -288,13 +296,13 @@ ShellRoot {
         Icon { visible: nav.code > 0; anchors.centerIn: parent; code: nav.code; color: Theme.text }
         MouseArea { id: navArea; anchors.fill: parent; property bool was; onPressed: was = false; onPressAndHold: { was = true; nav.held() } onClicked: if (!was) nav.tapped() }
       }
-      Nav { code: 0xF0141; onTapped: root.back(); onHeld: root.closeApp() }
+      Nav { code: 0xF0141; onTapped: root.step(-1); onHeld: root.closeApp() }
       Nav {
         onTapped: { const apps = root.atHome && !agent.open && !launcher.open && !detail.open; root.closeAll(); if (apps) launcher.open = true; else Sys.home() }
         onHeld: { root.closeAll(); recents.open = true }
         Rectangle { anchors.centerIn: parent; width: 96; height: 4; radius: 2; color: Theme.text }
       }
-      Nav { code: 0xF0763; onTapped: { const o = recents.open; root.closeAll(); recents.open = !o } }
+      Nav { code: 0xF0142; onTapped: root.step(1) }
     }
   }
 

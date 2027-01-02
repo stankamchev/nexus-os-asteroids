@@ -14,6 +14,9 @@ key("XF86PowerOff", keys.power_up, { release = true })
 key("XF86AudioLowerVolume", keys.volume_down, { repeating = true })
 key("XF86AudioLowerVolume", keys.volume_up, { release = true })
 key("XF86AudioRaiseVolume", hl.dsp.exec_cmd("nexus-key louder"), { repeating = true })
+-- The Essential Key reports itself as SUPER. Only the phone's own buttons: on a
+-- keyboard SUPER stays what it is.
+hl.bind("Super_L", hl.dsp.exec_cmd("nexus-key assist"), { device = { inclusive = true, list = { "gpio-keys" } } })
 -- For a USB or Bluetooth keyboard
 hl.bind("SUPER + Return", hl.dsp.exec_cmd("foot"))
 hl.bind("SUPER + W", hl.dsp.window.close())

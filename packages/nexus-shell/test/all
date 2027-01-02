@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 for f in bin/nexus-shell bin/nexus-ipc bin/nexus-state; do sh -n "$f"; done
-for f in test/screens bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp; do bash -n "$f"; done
+for f in test/screens test/nav-bar test/voice bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp; do bash -n "$f"; done
 python3 -c "compile(open(\"bin/nexus-calls\").read(), \"nexus-calls\", \"exec\")"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 export NEXUS_ROOT=$t
@@ -17,6 +17,7 @@ grep -q '^\[Autologin\]' <(s try; cat "$t/etc/sddm.conf.d/zz-nexus.conf")
 bash test/agent.sh
 bash test/toggle.sh
 lua test/keys.lua
+lua test/binds.lua
 dbus-run-session --config-file=test/bus.conf -- python3 test/calls.py
 # The programs that may be missing
 mkdir "$t/some"; printf '#!/bin/sh\n' | tee "$t/some/nexus-do" > "$t/some/nexus-charge"; chmod +x "$t"/some/*
@@ -36,5 +37,7 @@ if command -v qs >/dev/null; then
   echo "loaded: $(grep -c Component "$t/shell/shell.qml") parts"
   bash test/screens
   bash test/sys-slow
+  bash test/nav-bar
+  bash test/voice
 fi
 echo "nexus-shell tests passed"
