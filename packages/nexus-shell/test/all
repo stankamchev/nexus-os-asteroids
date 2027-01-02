@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 for f in bin/nexus-shell bin/nexus-ipc bin/nexus-state; do sh -n "$f"; done
-for f in test/screens test/nav-bar test/voice bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp; do bash -n "$f"; done
+for f in test/screens test/nav-bar test/voice bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp bin/nexus-browser; do bash -n "$f"; done
 python3 -c "compile(open(\"bin/nexus-calls\").read(), \"nexus-calls\", \"exec\")"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 export NEXUS_ROOT=$t
@@ -18,8 +18,11 @@ grep -q '^\[Autologin\]' <(s try; cat "$t/etc/sddm.conf.d/zz-nexus.conf")
 [ "$(grep -c '^[^#]*pam_faillock\.so' session/nexus-lock.pam)" = 3 ] && ! grep '^[^#]*pam_faillock\.so' session/nexus-lock.pam | grep -vqE ' dir=/var/lib/faillock( |$)' \
   || { echo "FAIL: nexus-lock.pam: a pam_faillock line without dir=/var/lib/faillock"; exit 1; }
 [ "$(grep -cE 'pam_faillock\.so (preauth silent|authfail) deny=10 unlock_time=120 ' session/nexus-lock.pam)" = 2 ] || { echo "FAIL: nexus-lock.pam: the limits changed"; exit 1; }
+# That folder comes with nexus-system 0.2.8. With an older one no wrong PIN would be counted.
+[ "$(. ./PKGBUILD; printf '%s\n' "${conflicts[@]:-}")" = 'nexus-system<0.2.8' ] || { echo "FAIL: PKGBUILD: can be installed with a nexus-system that has no place to count wrong PINs"; exit 1; }
 bash test/agent.sh
 bash test/toggle.sh
+bash test/browser.sh
 lua test/keys.lua
 lua test/binds.lua
 dbus-run-session --config-file=test/bus.conf -- python3 test/calls.py

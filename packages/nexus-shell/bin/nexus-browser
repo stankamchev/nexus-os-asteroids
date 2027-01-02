@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nexus-browser [URL or option...]: open the browser, Brave before Chromium.
+# In the sandbox if nexus-system has one; NEXUS_NO_SANDBOX=1 opens it without.
+for b in brave chromium; do
+  command -v "$b" >/dev/null || continue
+  [ "${NEXUS_NO_SANDBOX:-0}" != 1 ] && command -v nexus-sandbox >/dev/null && exec nexus-sandbox --profile "$b" -- "$b" "$@"
+  exec "$b" "$@"
+done
+nexus-ipc toast "NO BROWSER INSTALLED"; exit 1

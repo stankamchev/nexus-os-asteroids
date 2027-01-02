@@ -1,8 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # nexus-webapp URL: open a website as an app, in a window without browser bars.
+# In the sandbox if nexus-system has one; NEXUS_NO_SANDBOX=1 opens it without.
 [[ ${1:-} == https://* ]] || { echo "usage: nexus-webapp https://..." >&2; exit 2; }
 for b in brave chromium; do
-  command -v "$b" >/dev/null && exec "$b" --app="$1"
+  command -v "$b" >/dev/null || continue
+  [ "${NEXUS_NO_SANDBOX:-0}" != 1 ] && command -v nexus-sandbox >/dev/null && exec nexus-sandbox --profile "$b" -- "$b" --app="$1"
+  exec "$b" --app="$1"
 done
 nexus-ipc toast "NO BROWSER INSTALLED"; exit 1
