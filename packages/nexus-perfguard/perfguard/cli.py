@@ -136,10 +136,11 @@ def with_notes(question):
     """Our own notes stay in the owner's folder, so they join here and not in the service."""
     from nexuscheck import notes
     from .prompt import TASK
-    from .redact import Redactor
+    from .redact import Redactor, identifiers
+    from .fs import Fs
     lines = question.split("\n")
     words = [x for i, x in enumerate(lines) if x.startswith("INCIDENT:") or i and lines[i - 1].startswith(("PRIMARY SUSPECT", "INCIDENT:", "SCROLLING"))]
-    return notes.into(question, " ".join(words), TASK, Redactor().text)[0]
+    return notes.into(question, " ".join(words), TASK, Redactor(identifiers(Fs())).text)[0]
 
 
 def own_part(case):

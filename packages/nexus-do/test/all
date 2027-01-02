@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Everything that can be checked without the phone.
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+pytest -q -p no:cacheprovider test
+echo "nexus-do tests passed"

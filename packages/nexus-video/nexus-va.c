@@ -78,8 +78,10 @@ static bool find_node(char *out, size_t n) {
 	closedir(d); return ok;
 }
 
-static int open_decoder(void) {
-	char p[300]; if (!find_node(p, sizeof p)) return -1;
+static int open_decoder(const char *dev) {
+	char p[300];
+	if (dev && *dev) return open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (!find_node(p, sizeof p)) return -1;
 	return open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 }
 
@@ -94,7 +96,7 @@ struct h264 {
 	uint8_t refs[256][2];                              // PPS number -> usual count of references, minus 1
 	uint8_t sent[1024]; size_t nsent;                  // headers the chip has
 };
-struct buffer { VABufferType type; unsigned size, num; void *data; struct surface *surf; };
+struct buffer { VABufferType type; unsigned size, num; void *data; VASurfaceID surf_id; };
 struct image { VAImage va; };
 struct context {
 	int fd; bool streaming; uint64_t seq;
@@ -102,7 +104,7 @@ struct context {
 	int ncap; struct { VASurfaceID id; uint64_t used; } slot[NSLOT];
 	bool h264, idr; unsigned pps; struct h264 h; VASurfaceID target; uint8_t *bits; size_t nbits, abits; bool failed;
 };
-struct driver { int drm; pthread_mutex_t lock; struct { int kind; void *p; } *obj; unsigned nobj; };
+struct driver { int drm; char node[300]; pthread_mutex_t lock; struct { int kind; void *p; } *obj; unsigned nobj; };
 #define D(ctx) ((struct driver *)(ctx)->pDriverData)
 
 static VAGenericID add(struct driver *d, int kind, void *p) {
@@ -135,7 +137,7 @@ static bool no_delay(int fd) {
 	return !ioctl(fd, VIDIOC_S_CTRL, &on) && !ioctl(fd, VIDIOC_S_CTRL, &zero);
 }
 static VAStatus QueryConfigProfiles(VADriverContextP c, VAProfile *l, int *n) {
-	int fd = open_decoder(); bool h = fd >= 0 && no_delay(fd); if (fd >= 0) close(fd);
+	int fd = open_decoder(D(c)->node); bool h = fd >= 0 && no_delay(fd); if (fd >= 0) close(fd);
 	*n = h ? NPROF : 1; memcpy(l, profiles, *n * sizeof *l); return VA_STATUS_SUCCESS;
 }
 static VAStatus QueryConfigEntrypoints(VADriverContextP c, VAProfile p, VAEntrypoint *l, int *n) {
@@ -156,7 +158,9 @@ static VAStatus CreateConfig(VADriverContextP c, VAProfile p, VAEntrypoint e, VA
 	if (e != VAEntrypointVLD) return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
 	for (int i = 0; i < n; i++) if (l[i].type == VAConfigAttribRTFormat && !(l[i].value & VA_RT_FORMAT_YUV420)) return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
 	struct config *g = calloc(1, sizeof *g); if (!g) return VA_STATUS_ERROR_ALLOCATION_FAILED;
-	g->profile = p; *id = add(D(c), CONFIG, g); return VA_STATUS_SUCCESS;
+	g->profile = p; *id = add(D(c), CONFIG, g);
+	if (*id == VA_INVALID_ID) { free(g); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	return VA_STATUS_SUCCESS;
 }
 static VAStatus DestroyConfig(VADriverContextP c, VAConfigID id) { void *p = take(D(c), CONFIG, id); free(p); return p ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_CONFIG; }
 static VAStatus QueryConfigAttributes(VADriverContextP c, VAConfigID id, VAProfile *p, VAEntrypoint *e, VAConfigAttrib *l, int *n) {
@@ -201,6 +205,7 @@ static VAStatus CreateSurfaces2(VADriverContextP c, unsigned fmt, unsigned w, un
 		struct surface *s = surface_new(D(c), w, h);
 		if (!s) { DestroySurfaces(c, l, i); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
 		l[i] = add(D(c), SURFACE, s);
+		if (l[i] == VA_INVALID_ID) { surface_free(s); DestroySurfaces(c, l, i); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
 	}
 	return VA_STATUS_SUCCESS;
 }
@@ -234,16 +239,20 @@ static void in_reclaim(struct context *x) {
 	struct v4l2_plane p[1] = {0}; struct v4l2_buffer b = {.type = OUT, .memory = V4L2_MEMORY_MMAP, .length = 1, .m.planes = p};
 	while (!xioctl(x->fd, VIDIOC_DQBUF, &b)) if (b.index < NIN) x->busy[b.index] = false;
 }
-static bool in_queue(struct context *x, const uint8_t *d, size_t n) {
-	int i; for (int t = 0;; t++) {
+static long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+
+static bool in_queue(struct context *x, const uint8_t *hdr, size_t nhdr, const uint8_t *d, size_t n) {
+	int i; long end = ms() + WAIT_MS;
+	for (;;) {
 		in_reclaim(x); for (i = 0; i < x->nin && x->busy[i]; i++);
 		if (i < x->nin) break;
-		if (t >= WAIT_MS / 50) { say("the chip does not take data"); return false; }
+		if (ms() >= end) { say("the chip does not take data"); return false; }
 		struct pollfd f = {x->fd, POLLOUT, 0}; poll(&f, 1, 50);
 	}
-	if (n > x->inlen[i]) { say("picture data too large: %zu", n); return false; }
-	memcpy(x->in[i], d, n); x->seq++;
-	struct v4l2_plane p[1] = {{.bytesused = n, .length = x->inlen[i]}};
+	if (nhdr + n > x->inlen[i]) { say("picture data too large: %zu", nhdr + n); return false; }
+	if (nhdr) memcpy(x->in[i], hdr, nhdr);
+	memcpy(x->in[i] + nhdr, d, n); x->seq++;
+	struct v4l2_plane p[1] = {{.bytesused = nhdr + n, .length = x->inlen[i]}};
 	struct v4l2_buffer b = {.index = i, .type = OUT, .memory = V4L2_MEMORY_MMAP, .length = 1, .m.planes = p};
 	b.timestamp.tv_sec = x->seq / 1000000; b.timestamp.tv_usec = x->seq % 1000000;
 	if (TRY(VIDIOC_QBUF, &b)) return false;
@@ -270,10 +279,8 @@ static bool cap_queue(struct context *x, VASurfaceID id, struct surface *s) {
 	struct v4l2_buffer b = {.index = k, .type = CAP, .memory = V4L2_MEMORY_DMABUF, .length = 1, .m.planes = p};
 	return !TRY(VIDIOC_QBUF, &b);
 }
-static long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
-
-static bool decode(struct context *x, VASurfaceID id, struct surface *s, const uint8_t *d, size_t n, bool hidden) {
-	if (!in_queue(x, d, n)) return false;
+static bool decode(struct context *x, VASurfaceID id, struct surface *s, const uint8_t *hdr, size_t nhdr, const uint8_t *d, size_t n, bool hidden) {
+	if (!in_queue(x, hdr, nhdr, d, n)) return false;
 	uint64_t want = x->seq; bool queued = false; long end = ms() + WAIT_MS;
 	if (x->streaming && !(queued = cap_queue(x, id, s))) return false;
 	while (ms() < end) {
@@ -285,7 +292,7 @@ static bool decode(struct context *x, VASurfaceID id, struct surface *s, const u
 		}
 		if (!queued) { if (f.revents & POLLERR) usleep(1000); continue; }
 		struct v4l2_plane p[1] = {0}; struct v4l2_buffer b = {.type = CAP, .memory = V4L2_MEMORY_DMABUF, .length = 1, .m.planes = p};
-		if (xioctl(x->fd, VIDIOC_DQBUF, &b)) { if (errno != EAGAIN) usleep(1000); continue; }
+		if (xioctl(x->fd, VIDIOC_DQBUF, &b)) { if (errno == EAGAIN) continue; say("VIDIOC_DQBUF: %s", strerror(errno)); return false; }
 		uint64_t ts = b.timestamp.tv_sec * 1000000ULL + b.timestamp.tv_usec;
 		if (p[0].bytesused && ts == want) { if (b.flags & V4L2_BUF_FLAG_ERROR) say("picture %llu has errors", (unsigned long long)want); return true; }
 		// for a hidden picture the chip first hands the surface back empty
@@ -312,16 +319,17 @@ static unsigned hidden_refs(const uint8_t *d, size_t n) {
 
 // ---- H.264: write the two headers again ----------------------------------------
 
-struct wr { uint8_t *d; size_t n; unsigned cur; int k, zeros; };
+struct wr { uint8_t *d; size_t n, cap; unsigned cur; int k, zeros; bool ovf; };
+static void wbyte(struct wr *w, uint8_t v) { if (w->n < w->cap) w->d[w->n++] = v; else w->ovf = true; }
 static void wbit(struct wr *w, unsigned b) {
 	w->cur = w->cur << 1 | (b & 1); if (++w->k < 8) return;
-	if (w->zeros >= 2 && w->cur <= 3) { w->d[w->n++] = 3; w->zeros = 0; }      // never looks like a start code
-	w->zeros = w->cur ? 0 : w->zeros + 1; w->d[w->n++] = w->cur; w->cur = 0; w->k = 0;
+	if (w->zeros >= 2 && w->cur <= 3) { wbyte(w, 3); w->zeros = 0; }      // never looks like a start code
+	w->zeros = w->cur ? 0 : w->zeros + 1; wbyte(w, w->cur); w->cur = 0; w->k = 0;
 }
 static void u(struct wr *w, int c, unsigned v) { while (c--) wbit(w, v >> c); }
 static void ue(struct wr *w, unsigned v) { int c = 0; v++; while (v >> c > 1) c++; u(w, c, 0); u(w, c + 1, v); }
 static void se(struct wr *w, int v) { ue(w, v > 0 ? 2 * v - 1 : -2 * v); }
-static void nal(struct wr *w, int head) { w->d[w->n++] = 0; w->d[w->n++] = 0; w->d[w->n++] = 0; w->d[w->n++] = 1; w->d[w->n++] = head; w->zeros = 0; }
+static void nal(struct wr *w, int head) { wbyte(w, 0); wbyte(w, 0); wbyte(w, 0); wbyte(w, 1); wbyte(w, head); w->zeros = 0; }
 static void nal_end(struct wr *w) { wbit(w, 1); while (w->k) wbit(w, 0); }
 
 static const uint8_t zig4[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
@@ -335,8 +343,8 @@ static unsigned level(unsigned mbs, unsigned refs) {
 	for (unsigned i = 0; i < 4; i++) if (mbs <= l[i].frame && mbs * (refs ? refs : 1) <= l[i].dpb) return l[i].idc;
 	return 51;
 }
-static size_t h264_headers(const struct h264 *h, unsigned pps, uint8_t *out) {
-	const VAPictureParameterBufferH264 *p = &h->pic; struct wr w = {.d = out};
+static size_t h264_headers(const struct h264 *h, unsigned pps, uint8_t *out, size_t cap) {
+	const VAPictureParameterBufferH264 *p = &h->pic; struct wr w = {.d = out, .cap = cap};
 	unsigned mw = p->picture_width_in_mbs_minus1 + 1, mh = p->picture_height_in_mbs_minus1 + 1;
 	nal(&w, 0x67); u(&w, 8, 100); u(&w, 8, 0); u(&w, 8, level(mw * mh, p->num_ref_frames)); ue(&w, 0);
 	ue(&w, 1); ue(&w, 0); ue(&w, 0); u(&w, 1, 0); u(&w, 1, 0);      // 4:2:0, 8 bit
@@ -355,7 +363,7 @@ static size_t h264_headers(const struct h264 *h, unsigned pps, uint8_t *out) {
 		for (int i = 0; i < 6; i++) scaling(&w, h->iq.ScalingList4x4[i], zig4, 16);
 		if (p->pic_fields.bits.transform_8x8_mode_flag) for (int i = 0; i < 2; i++) scaling(&w, h->iq.ScalingList8x8[i], zig8, 64);
 	}
-	se(&w, p->second_chroma_qp_index_offset); nal_end(&w); return w.n;
+	se(&w, p->second_chroma_qp_index_offset); nal_end(&w); return w.ovf ? 0 : w.n;
 }
 
 static unsigned rue(const uint8_t *d, size_t n, size_t *p) { int z = 0; while (z < 31 && *p < n * 8 && !bits(d, n, p, 1)) z++; return (1u << z) - 1 + bits(d, n, p, z); }
@@ -388,7 +396,9 @@ static VAStatus h264_buffer(struct context *x, struct buffer *b) {
 		for (int i = 0; i < 96; i++) h->has_iq |= ((uint8_t *)h->iq.ScalingList4x4)[i] != 16;
 		for (int i = 0; i < 128; i++) h->has_iq |= ((uint8_t *)h->iq.ScalingList8x8)[i] != 16;
 	} else if (b->type == VASliceParameterBufferType && b->size >= sizeof *h->sl) {
-		free(h->sl); h->nsl = 0; if (!(h->sl = calloc(b->num, sizeof *h->sl))) return VA_STATUS_ERROR_ALLOCATION_FAILED;
+		free(h->sl); h->sl = NULL; h->nsl = 0;
+		if (!b->num) return VA_STATUS_SUCCESS;
+		if (!(h->sl = calloc(b->num, sizeof *h->sl))) return VA_STATUS_ERROR_ALLOCATION_FAILED;
 		for (h->nsl = 0; h->nsl < b->num; h->nsl++) memcpy(&h->sl[h->nsl], (uint8_t *)b->data + (size_t)b->size * h->nsl, sizeof *h->sl);
 	} else if (b->type == VASliceDataBufferType) {
 		if (!h->has_pic || !h->nsl) return VA_STATUS_ERROR_INVALID_BUFFER;
@@ -402,12 +412,13 @@ static VAStatus h264_buffer(struct context *x, struct buffer *b) {
 	}
 	return VA_STATUS_SUCCESS;
 }
-// put the headers before the slices when the chip does not have them yet
-static bool h264_finish(struct context *x) {
-	uint8_t t[sizeof x->h.sent]; size_t n = h264_headers(&x->h, x->pps, t);
-	if (!x->idr && n == x->h.nsent && !memcmp(t, x->h.sent, n)) return true;
-	size_t k = x->nbits; if (!bits_add(x, t, n)) return false;
-	memmove(x->bits + n, x->bits, k); memcpy(x->bits, t, n); memcpy(x->h.sent, t, n); x->h.nsent = n; return true;
+// prepare headers to scatter-copy before slices when the chip does not have them yet
+static bool h264_prepare(struct context *x, uint8_t *hdr, size_t *nhdr) {
+	*nhdr = 0;
+	size_t n = h264_headers(&x->h, x->pps, hdr, sizeof x->h.sent);
+	if (!n) return false;
+	if (!x->idr && n == x->h.nsent && !memcmp(hdr, x->h.sent, n)) return true;
+	memcpy(x->h.sent, hdr, n); x->h.nsent = n; *nhdr = n; return true;
 }
 
 static VAStatus BeginPicture(VADriverContextP c, VAContextID id, VASurfaceID t) {
@@ -428,14 +439,15 @@ static VAStatus EndPicture(VADriverContextP c, VAContextID id) {
 	struct context *x = get(D(c), CONTEXT, id); if (!x) return VA_STATUS_ERROR_INVALID_CONTEXT;
 	struct surface *s = get(D(c), SURFACE, x->target); if (!s) return VA_STATUS_ERROR_INVALID_SURFACE;
 	if (x->failed || !x->nbits) return VA_STATUS_ERROR_DECODING_ERROR;
-	if (x->h264 && !h264_finish(x)) return VA_STATUS_ERROR_ALLOCATION_FAILED;
+	uint8_t hdr[sizeof x->h.sent]; size_t nhdr = 0;
+	if (x->h264 && !h264_prepare(x, hdr, &nhdr)) return VA_STATUS_ERROR_ALLOCATION_FAILED;
 	unsigned refs = x->h264 ? 0 : hidden_refs(x->bits, x->nbits); size_t n = x->nbits;
 	if (refs) {      // one unit: the hidden picture, "show slot k", and the list of the two sizes
 		uint8_t *q = x->bits + n; uint32_t a = n; *q++ = 0x88 | __builtin_ctz(refs);
 		*q++ = 0xc0 | 3 << 3 | 1; for (int v = 0; v < 2; v++) { uint32_t z = v ? 1 : a; for (int i = 0; i < 4; i++) *q++ = z >> 8 * i; }
 		*q++ = 0xc0 | 3 << 3 | 1; n = q - x->bits;
 	}
-	if (decode(x, x->target, s, x->bits, n, refs != 0)) return VA_STATUS_SUCCESS;
+	if (decode(x, x->target, s, hdr, nhdr, x->bits, n, refs != 0)) return VA_STATUS_SUCCESS;
 	say("giving up on this video"); x->failed = true; return VA_STATUS_ERROR_DECODING_ERROR;
 }
 
@@ -448,7 +460,7 @@ static void context_free(struct context *x) {
 static VAStatus CreateContext(VADriverContextP c, VAConfigID g, int w, int h, int flag, VASurfaceID *l, int n, VAContextID *id) {
 	struct config *k = get(D(c), CONFIG, g); if (!k) return VA_STATUS_ERROR_INVALID_CONFIG;
 	struct context *x = calloc(1, sizeof *x); if (!x) return VA_STATUS_ERROR_ALLOCATION_FAILED;
-	x->h264 = k->profile != VAProfileVP9Profile0; x->fd = open_decoder(); if (x->fd < 0) { say("no decoder: %s", strerror(errno)); goto bad; }
+	x->h264 = k->profile != VAProfileVP9Profile0; x->fd = open_decoder(D(c)->node); if (x->fd < 0) { say("no decoder: %s", strerror(errno)); goto bad; }
 	struct v4l2_event_subscription es = {.type = V4L2_EVENT_SOURCE_CHANGE}; if (TRY(VIDIOC_SUBSCRIBE_EVENT, &es)) goto bad;
 	if (x->h264 && !no_delay(x->fd)) { say("the driver cannot hand out pictures in decoding order"); goto bad; }
 	struct v4l2_format f = {.type = OUT}; f.fmt.pix_mp.pixelformat = x->h264 ? V4L2_PIX_FMT_H264 : V4L2_PIX_FMT_VP9; f.fmt.pix_mp.width = w; f.fmt.pix_mp.height = h;
@@ -461,7 +473,9 @@ static VAStatus CreateContext(VADriverContextP c, VAConfigID g, int w, int h, in
 		x->in[i] = m; x->inlen[i] = p[0].length; x->nin++;
 	}
 	int t = OUT; if (TRY(VIDIOC_STREAMON, &t)) goto bad;
-	*id = add(D(c), CONTEXT, x); say("new %s video %dx%d", x->h264 ? "H.264" : "VP9", w, h); return VA_STATUS_SUCCESS;
+	*id = add(D(c), CONTEXT, x);
+	if (*id == VA_INVALID_ID) { context_free(x); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	say("new %s video %dx%d", x->h264 ? "H.264" : "VP9", w, h); return VA_STATUS_SUCCESS;
 bad:	context_free(x); return VA_STATUS_ERROR_HW_BUSY;
 }
 static VAStatus DestroyContext(VADriverContextP c, VAContextID id) { struct context *x = take(D(c), CONTEXT, id); if (!x) return VA_STATUS_ERROR_INVALID_CONTEXT; say("video done, %llu pictures", (unsigned long long)x->seq); context_free(x); return VA_STATUS_SUCCESS; }
@@ -473,7 +487,9 @@ static VAStatus CreateBuffer(VADriverContextP c, VAContextID x, VABufferType t, 
 	struct buffer *b = calloc(1, sizeof *b); if (!b) return VA_STATUS_ERROR_ALLOCATION_FAILED;
 	b->type = t; b->size = size; b->num = num; b->data = calloc(1, (size_t)size * num + 1); if (!b->data) { free(b); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
 	if (data) memcpy(b->data, data, (size_t)size * num);
-	*id = add(D(c), BUFFER, b); return VA_STATUS_SUCCESS;
+	*id = add(D(c), BUFFER, b);
+	if (*id == VA_INVALID_ID) { free(b->data); free(b); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	return VA_STATUS_SUCCESS;
 }
 static VAStatus BufferSetNumElements(VADriverContextP c, VABufferID id, unsigned n) {
 	struct buffer *b = get(D(c), BUFFER, id); if (!b) return VA_STATUS_ERROR_INVALID_BUFFER; if (n > b->num) return VA_STATUS_ERROR_INVALID_PARAMETER; b->num = n; return VA_STATUS_SUCCESS;
@@ -485,30 +501,42 @@ static uint8_t *surface_map(struct surface *s) {
 }
 static VAStatus MapBuffer(VADriverContextP c, VABufferID id, void **p) {
 	struct buffer *b = get(D(c), BUFFER, id); if (!b) return VA_STATUS_ERROR_INVALID_BUFFER;
-	if (b->surf) { if (!(*p = surface_map(b->surf))) return VA_STATUS_ERROR_OPERATION_FAILED; sync_cpu(b->surf, DMA_BUF_SYNC_START); } else *p = b->data;
+	if (b->surf_id) {
+		struct surface *s = get(D(c), SURFACE, b->surf_id); if (!s) return VA_STATUS_ERROR_INVALID_SURFACE;
+		if (!(*p = surface_map(s))) return VA_STATUS_ERROR_OPERATION_FAILED;
+		sync_cpu(s, DMA_BUF_SYNC_START);
+	} else *p = b->data;
 	return VA_STATUS_SUCCESS;
 }
-static VAStatus UnmapBuffer(VADriverContextP c, VABufferID id) { struct buffer *b = get(D(c), BUFFER, id); if (!b) return VA_STATUS_ERROR_INVALID_BUFFER; if (b->surf) sync_cpu(b->surf, DMA_BUF_SYNC_END); return VA_STATUS_SUCCESS; }
+static VAStatus UnmapBuffer(VADriverContextP c, VABufferID id) {
+	struct buffer *b = get(D(c), BUFFER, id); if (!b) return VA_STATUS_ERROR_INVALID_BUFFER;
+	if (b->surf_id) { struct surface *s = get(D(c), SURFACE, b->surf_id); if (s) sync_cpu(s, DMA_BUF_SYNC_END); }
+	return VA_STATUS_SUCCESS;
+}
 static VAStatus DestroyBuffer(VADriverContextP c, VABufferID id) { struct buffer *b = take(D(c), BUFFER, id); if (!b) return VA_STATUS_ERROR_INVALID_BUFFER; free(b->data); free(b); return VA_STATUS_SUCCESS; }
 
 static const VAImageFormat nv12 = {.fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12};
 static VAStatus QueryImageFormats(VADriverContextP c, VAImageFormat *l, int *n) { l[0] = nv12; *n = 1; return VA_STATUS_SUCCESS; }
-static VAStatus image_new(VADriverContextP c, int w, int h, int stride, int lines, size_t size, struct surface *s, VAImage *o) {
+static VAStatus image_new(VADriverContextP c, int w, int h, int stride, int lines, size_t size, VASurfaceID sid, VAImage *o) {
 	struct image *m = calloc(1, sizeof *m); struct buffer *b = calloc(1, sizeof *b); if (!m || !b) { free(m); free(b); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
-	b->type = VAImageBufferType; b->size = size; b->num = 1; b->surf = s; if (!s && !(b->data = calloc(1, size))) { free(m); free(b); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	b->type = VAImageBufferType; b->size = size; b->num = 1; b->surf_id = sid; if (!sid && !(b->data = calloc(1, size))) { free(m); free(b); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
 	m->va = (VAImage){.format = nv12, .width = w, .height = h, .data_size = size, .num_planes = 2, .pitches = {stride, stride}, .offsets = {0, stride * lines}};
-	m->va.buf = add(D(c), BUFFER, b); m->va.image_id = add(D(c), IMAGE, m); *o = m->va; return VA_STATUS_SUCCESS;
+	m->va.buf = add(D(c), BUFFER, b);
+	if (m->va.buf == VA_INVALID_ID) { free(b->data); free(b); free(m); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	m->va.image_id = add(D(c), IMAGE, m);
+	if (m->va.image_id == VA_INVALID_ID) { DestroyBuffer(c, m->va.buf); free(m); return VA_STATUS_ERROR_ALLOCATION_FAILED; }
+	*o = m->va; return VA_STATUS_SUCCESS;
 }
 static VAStatus CreateImage(VADriverContextP c, VAImageFormat *f, int w, int h, VAImage *o) {
 	if (f->fourcc != VA_FOURCC_NV12) return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
 	if (w <= 0 || h <= 0 || w > MAXW || h > MAXH) return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
-	int st = ALIGN(w, 64), l = ALIGN(h, 2); return image_new(c, w, h, st, l, (size_t)st * l * 3 / 2, NULL, o);
+	int st = ALIGN(w, 64), l = ALIGN(h, 2); return image_new(c, w, h, st, l, (size_t)st * l * 3 / 2, 0, o);
 }
-static VAStatus DeriveImage(VADriverContextP c, VASurfaceID id, VAImage *o) { struct surface *s = get(D(c), SURFACE, id); return s ? image_new(c, s->w, s->h, s->stride, s->lines, s->size, s, o) : VA_STATUS_ERROR_INVALID_SURFACE; }
+static VAStatus DeriveImage(VADriverContextP c, VASurfaceID id, VAImage *o) { struct surface *s = get(D(c), SURFACE, id); return s ? image_new(c, s->w, s->h, s->stride, s->lines, s->size, id, o) : VA_STATUS_ERROR_INVALID_SURFACE; }
 static VAStatus DestroyImage(VADriverContextP c, VAImageID id) { struct image *m = take(D(c), IMAGE, id); if (!m) return VA_STATUS_ERROR_INVALID_IMAGE; DestroyBuffer(c, m->va.buf); free(m); return VA_STATUS_SUCCESS; }
 static VAStatus copy(VADriverContextP c, VASurfaceID sid, VAImageID iid, bool put, int x, int y, unsigned w, unsigned h) {
 	struct surface *s = get(D(c), SURFACE, sid); struct image *m = get(D(c), IMAGE, iid); if (!s) return VA_STATUS_ERROR_INVALID_SURFACE; if (!m) return VA_STATUS_ERROR_INVALID_IMAGE;
-	struct buffer *b = get(D(c), BUFFER, m->va.buf); if (!b || b->surf || x || y || w > m->va.width || h > m->va.height || (int)w > s->w || (int)h > s->h) return VA_STATUS_ERROR_INVALID_PARAMETER;
+	struct buffer *b = get(D(c), BUFFER, m->va.buf); if (!b || b->surf_id || x || y || w > m->va.width || h > m->va.height || (int)w > s->w || (int)h > s->h) return VA_STATUS_ERROR_INVALID_PARAMETER;
 	uint8_t *p = surface_map(s), *q = b->data; if (!p) return VA_STATUS_ERROR_OPERATION_FAILED;
 	sync_cpu(s, DMA_BUF_SYNC_START);
 	for (int pl = 0; pl < 2; pl++) for (unsigned r = 0; r < (pl ? (h + 1) / 2 : h); r++) {
@@ -549,7 +577,7 @@ EXPORT VAStatus __vaDriverInit_1_0(VADriverContextP c) {
 	if (!ds || ds->fd < 0) return VA_STATUS_ERROR_INVALID_DISPLAY;
 	if (!find_node(p, sizeof p)) { say("the video chip is not there"); return VA_STATUS_ERROR_HW_BUSY; }
 	struct driver *d = calloc(1, sizeof *d); if (!d) return VA_STATUS_ERROR_ALLOCATION_FAILED;
-	d->drm = ds->fd; pthread_mutex_init(&d->lock, NULL); c->pDriverData = d;
+	d->drm = ds->fd; snprintf(d->node, sizeof d->node, "%s", p); pthread_mutex_init(&d->lock, NULL); c->pDriverData = d;
 	c->version_major = VA_MAJOR_VERSION; c->version_minor = VA_MINOR_VERSION; c->str_vendor = "Nexus-OS video driver (iris)";
 	c->max_profiles = NPROF; c->max_entrypoints = 1; c->max_attributes = 8; c->max_image_formats = 1; c->max_subpic_formats = 1; c->max_display_attributes = 1;
 	struct VADriverVTable *v = c->vtable;

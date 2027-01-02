@@ -6,8 +6,8 @@ import re
 RULES = [
     (re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "[MAC]"),
     (re.compile(r"\b(?![\w.+-]+@[\w.\\-]+\.(?:service|scope|slice|socket|target|mount|device|timer)\b)[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b"), "[EMAIL]"),
-    (re.compile(r"(?i)\b((?:api[_-]?key|token|secret|passw(?:or)?d|psk|authorization|bearer|cookie)[\"']?\s*[=: ]\s*)(?:bearer\s+)?[^\s\"',;]+"), r"\1[SECRET]"),
-    (re.compile(r"\bsk-[\w-]{8,}"), "[SECRET]"),
+    (re.compile(r"(?i)\b((?:api[_-]?key|token|secret|passw(?:or)?d|psk|authorization|bearer|cookie)[\"']?\s*[=: ]\s*)(?:(?:bearer|basic|token)\s+)?[^\s\"',;]+"), r"\1[SECRET]"),
+    (re.compile(r"\b(?:sk-[\w-]{8,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"), "[SECRET]"),
     (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+@"), "[SECRET]@"),
     (re.compile(r"(?i)\b((?:e?ssid|access point)[\"']?\s*[=: ]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"), r"\1[SSID]"),
     (re.compile(r"(?i)\b((?:serial(?:no| ?number)?|imei|imsi|iccid|meid|msisdn)[\"']?\s*[=: ]+\s*)[\w-]+"), r"\1[ID]"),

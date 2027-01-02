@@ -18,7 +18,6 @@ sha256sums=(d70c630c179119f6f8916e6bdd3ea419cadf2d910fe1d4f0626be74d32bae0b8 SKI
 package() {
   install -d "$pkgdir/opt" "$pkgdir/usr/bin"
   cp -r --no-preserve=ownership "obsidian-$pkgver-arm64" "$pkgdir/opt/obsidian"
-  chmod 4755 "$pkgdir/opt/obsidian/chrome-sandbox"
   ln -s /opt/obsidian/obsidian "$pkgdir/usr/bin/obsidian"
   install -Dm644 -t "$pkgdir/usr/share/applications" obsidian.desktop
   install -d "$pkgdir/usr/share/licenses/$pkgname"

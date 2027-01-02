@@ -49,9 +49,10 @@ def installing():
 def busy():
     """For the owner, who can't open the lock: is an administrator change on trial?"""
     with contextlib.suppress(OSError):
-        inode = str(os.stat(LOCK).st_ino)
+        s = os.stat(LOCK)
+        target = f"{os.major(s.st_dev):02x}:{os.minor(s.st_dev):02x}:{s.st_ino}"
         with open("/proc/locks") as f:
-            return any("FLOCK" in x and x.split()[-3].rpartition(":")[2] == inode for x in f if "->" not in x)
+            return any("FLOCK" in x and x.split()[-3] == target for x in f if "->" not in x)
     return False
 
 
@@ -135,7 +136,7 @@ def attempt(folder, command, paths=()):
     sys.stdout.flush()
     p, screen = None, False
     try:
-        p = subprocess.Popen(["bash", "-c", command], umask=0o022, cwd="/")
+        p = subprocess.Popen(["bash", "-c", command], umask=0o022, cwd="/", start_new_session=True)
         mark(folder, had, p.pid)
         code = p.wait()
         found = repair.changed(folder)
@@ -149,9 +150,15 @@ def attempt(folder, command, paths=()):
             screen = bool(bad)
     except KeyboardInterrupt:
         if p and p.poll() is None:
-            p.terminate()
-            with contextlib.suppress(subprocess.TimeoutExpired):
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGTERM)
+            try:
                 p.wait(10)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(5)
         bad = [("the command", "it was interrupted")]
     if not bad:
         if not had:
@@ -191,8 +198,17 @@ def settle(folder, lone=True):
             break
         health.sleep(1)
     if running():
-        with contextlib.suppress(OSError):
-            os.kill(m["pid"], signal.SIGTERM)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(OSError):
+                os.killpg(m["pid"], sig)
+            with contextlib.suppress(OSError):
+                os.kill(m["pid"], sig)
+            for _ in range(5 if sig == signal.SIGTERM else 2):
+                if not running():
+                    break
+                health.sleep(1)
+            if not running():
+                break
     for _ in range(600):  # never into the middle of an installation
         if not installing():
             break
@@ -245,11 +261,19 @@ def recover():
 
 def as_root(argv):
     """run CASE COMMAND [PATH...] | undo CASE | try COMMAND, and for the services: watch FOLDER | recover. CASE: 12 of FAULT_GUARD, p12 of PERF_GUARD"""
+    if not argv:
+        return 2
     what = argv[0]
     os.umask(0o077)
     os.makedirs(repair.ROOT, mode=0o700, exist_ok=True)
     if what == "watch":
-        return watch(argv[1])
+        if len(argv) < 2:
+            return 2
+        real_root = os.path.realpath(repair.ROOT)
+        real_folder = os.path.realpath(argv[1])
+        if not real_folder.startswith(real_root + "/"):
+            return 126
+        return watch(real_folder)
     one = take(LOCK)
     if one is None or what != "recover" and (installing() or not leftovers()):
         if one is not None:
@@ -260,10 +284,16 @@ def as_root(argv):
         if what == "recover":
             return recover()
         if what == "try":  # nobody asks for it back later
+            if len(argv) < 2:
+                return 2
             return run(f"{repair.ROOT}/try-{repair.time.time_ns()}", argv[1])
+        if len(argv) < 2:
+            return 2
         case, name = argv[1], repair.tag(argv[1])
         if what == "undo":
             return undo(case)
+        if len(argv) < 3:
+            return 2
         for p in argv[3:]:
             if not repair.trusted(p):
                 print(f"{p} can't be backed up safely as administrator. Nothing was run.")

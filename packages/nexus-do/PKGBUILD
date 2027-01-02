@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-do
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Turns a typed or spoken sentence into a phone action for Nexus-OS, without AI"
+arch=(any)
+license=(MIT)
+depends=(python nexus-shell nexus-alarm glib2 brightnessctl wireplumber systemd)
+optdepends=('nexus-charge: orders about charging'
+            'nexus-perfguard: battery time left, temperature and what used it')
+options=(!strip !debug)
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-do"
+  install -d "$lib/nexusdo"
+  install -m644 nexusdo/*.py "$lib/nexusdo/"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/nexusdo"
+  install -Dm755 bin/nexus-do "$pkgdir/usr/bin/nexus-do"
+  install -Dm644 SKILL.md "$pkgdir/usr/share/nexus-do/SKILL.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

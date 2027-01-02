@@ -4,7 +4,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Bluetooth
 
-// Wi-Fi networks, Bluetooth devices, hotspot and agents. The keyboard pushes it up.
+// Wi-Fi networks, Bluetooth devices, hotspot, agents, alarms and charging. The keyboard pushes it up.
 PanelWindow {
   id: root
   property string page: ""
@@ -17,7 +17,7 @@ PanelWindow {
   readonly property var adapter: Bluetooth.defaultAdapter
   readonly property var devices: [...Bluetooth.devices.values].filter(d => d.paired || d.deviceName !== "").sort((a, b) => (b.connected - a.connected) || (b.paired - a.paired) || a.name.localeCompare(b.name))
   function close() { page = "" }
-  function back() { if (asking !== "") asking = ""; else close() }
+  function back() { if (asking !== "") asking = ""; else if (extra.item && extra.item.adding) extra.item.adding = false; else close() }
   function join(ssid, password) { if (busy !== "") return; asking = ""; busy = ssid; note = "CONNECTING..."; joiner.password = password; joiner.command = ["nexus-wifi", "connect", ssid]; joiner.running = true }
   function search(on) { if (adapter && adapter.enabled && !Sys.demo) adapter.discovering = on }
   onPageChanged: {
@@ -66,16 +66,16 @@ PanelWindow {
     id: head
     x: 14; y: 12; spacing: 14
     Tap { code: 0xF0141; onClicked: root.back() }
-    Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 20; color: Theme.amber; text: root.page === "wifi" ? "WI-FI" : root.page === "bluetooth" ? "BLUETOOTH" : root.page === "agent" ? "AGENTS" : "HOTSPOT" }
+    Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 20; color: Theme.amber; text: root.page === "wifi" ? "WI-FI" : root.page === "bluetooth" ? "BLUETOOTH" : ({ agent: "AGENTS", alarm: "ALARMS", battery: "BATTERY" })[root.page] || "HOTSPOT" }
   }
   Button {
     anchors { right: parent.right; rightMargin: 14; verticalCenter: head.verticalCenter }
-    visible: root.page !== "agent"; width: 84; height: 40; on: Sys.sw[root.page] === "on"
+    visible: !["agent", "alarm", "battery"].includes(root.page); width: 84; height: 40; on: Sys.sw[root.page] === "on"
     text: Sys.waiting[root.page] ? "..." : on ? "ON" : "OFF"
     onClicked: Sys.flip(root.page)
   }
   Label { id: status; x: 18; y: 74; width: parent.width - 36; color: Theme.amber
-    text: root.page === "agent" ? setup.note : root.note || (root.page === "bluetooth" ? (root.adapter && root.adapter.discovering ? "SEARCHING..." : "") : root.page === "wifi" ? (Sys.wifiName ? "CONNECTED // " + Sys.wifiName : "NOT CONNECTED") : "") }
+    text: root.page === "agent" ? setup.note : extra.item ? extra.item.note : root.note || (root.page === "bluetooth" ? (root.adapter && root.adapter.discovering ? "SEARCHING..." : "") : root.page === "wifi" ? (Sys.wifiName ? "CONNECTED // " + Sys.wifiName : "NOT CONNECTED") : "") }
 
   Frame {
     visible: root.asking !== ""
@@ -126,6 +126,12 @@ PanelWindow {
     visible: live; live: root.page === "agent"
     anchors { fill: parent; topMargin: 102; leftMargin: 14; rightMargin: 14; bottomMargin: 8 }
     onLeave: root.close()
+  }
+  // Made when opened, gone when closed
+  Loader {
+    id: extra
+    anchors { fill: parent; topMargin: 102; leftMargin: 14; rightMargin: 14; bottomMargin: 10 }
+    source: ({ alarm: "AlarmPage.qml", battery: "BatteryPage.qml" })[root.page] || ""
   }
   Timer { id: again; interval: 1200; onTriggered: scan.running = true }
   ListView {

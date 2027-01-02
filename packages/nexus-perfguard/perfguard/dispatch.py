@@ -26,7 +26,8 @@ FORBIDDEN = [
     (r"FD_MESA_DEBUG=\S*gmem", "breaks graphics for the whole phone"), (r"/devfreq/[^\n]*gpu[^\n]*/max_freq|gpu[^\n]*max_freq", "raises the graphics limit"),
     (r"multi_windows[= ]+true", "breaks Waydroid on this phone"), (r"unmask[^\n]*\brmtfs\b|unmask[^\n]*linux-modules-cleanup", "turns on a service that damages this system"),
     (r"/usr/lib/nexus-(check|faultguard|perfguard)\b|\bas-root\b", "touches the checks"),
-    (r"\brm\s+(-\w+\s+)*/(\s|$|\*|etc\b|usr\b|boot\b|var\b|home/?(\s|$))", "deletes system files"),
+    (r"\brm\s+((-\w+|--[\w-]+)\s+)*/(\s|$|\*|etc\b|usr\b|boot\b|var\b|home/?(\s|$))", "deletes system files"),
+    (r"\bpacman\b[^\n|;&]*\s-S(?:[^\n|;&]*\s-[^\s]*[yu]|[^\s]*[yu])", "runs a system update"),
 ]
 
 
@@ -215,8 +216,9 @@ def send(case, prompt, cfg):
 
 
 def forbidden(command):
+    norm = re.sub(r"/{2,}", "/", command)
     for rx, why in FORBIDDEN:
-        if re.search(rx, command):
+        if re.search(rx, norm):
             return why
     return None
 
@@ -276,15 +278,17 @@ def approve(command, result, ask=input, title="PERF_GUARD // YOUR AGENT ASKS FOR
     def note(code, text):
         with open(result, "w") as f:
             json.dump({"approved": approved, "code": code, "output": text[-20000:]}, f)
-    for line in p.stdout:
-        if not approved and line.strip() == token:
-            approved = True
-            note(65, "You were allowed to, but the window closed before the test was over, so the settings are being put back. Ask the owner before you try again.\n")
-            continue
-        output.append(line)
-        print(visible(line.rstrip("\n")))
-    code = p.wait()
-    subprocess.run(["sudo", "-k"])
+    try:
+        for line in p.stdout:
+            if not approved and line.strip() == token:
+                approved = True
+                note(65, "You were allowed to, but the window closed before the test was over, so the settings are being put back. Ask the owner before you try again.\n")
+                continue
+            output.append(line)
+            print(visible(line.rstrip("\n")))
+        code = p.wait()
+    finally:
+        subprocess.run(["sudo", "-k"])
     note(code, "".join(output))
     return code
 

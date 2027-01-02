@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 for f in bin/nexus-shell bin/nexus-ipc bin/nexus-state; do sh -n "$f"; done
-for f in bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp; do bash -n "$f"; done
+for f in test/screens bin/nexus-key bin/nexus-sleep bin/nexus-session bin/nexus-agent bin/nexus-toggle bin/nexus-wifi bin/nexus-osk bin/nexus-back bin/nexus-rotate bin/nexus-webapp; do bash -n "$f"; done
 python3 -c "compile(open(\"bin/nexus-calls\").read(), \"nexus-calls\", \"exec\")"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 export NEXUS_ROOT=$t
@@ -15,8 +15,12 @@ s try; is try "try after keep"; s boot; is off "trial after keep ends"
 s keep; s off; is off "off"
 grep -q '^\[Autologin\]' <(s try; cat "$t/etc/sddm.conf.d/zz-nexus.conf")
 bash test/agent.sh
+bash test/toggle.sh
 lua test/keys.lua
 dbus-run-session --config-file=test/bus.conf -- python3 test/calls.py
+# The programs that may be missing
+mkdir "$t/some"; printf '#!/bin/sh\n' | tee "$t/some/nexus-do" > "$t/some/nexus-charge"; chmod +x "$t"/some/*
+[ "$(PATH=$t/some:/usr/bin sh bin/nexus-state 2>/dev/null | head -1)" = "can= do charge" ] || { echo "FAIL: nexus-state does not tell what is installed"; exit 1; }
 # Every part must load. Windows need a display, so files with one are left out.
 if command -v qs >/dev/null; then
   mkdir -p "$t/run"; chmod 700 "$t/run"; cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"
@@ -30,5 +34,6 @@ if command -v qs >/dev/null; then
     dbus-run-session --config-file=test/bus.conf -- timeout 10 qs -p "$t/shell/shell.qml" >"$t/load" 2>&1 || true
   grep -q "PARTS LOADED" "$t/load" || { echo "FAIL: the shell does not load"; grep -E "ERROR|caused by" "$t/load"; exit 1; }
   echo "loaded: $(grep -c Component "$t/shell/shell.qml") parts"
+  bash test/screens
 fi
 echo "nexus-shell tests passed"

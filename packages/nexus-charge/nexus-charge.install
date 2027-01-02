@@ -1,0 +1,29 @@
+running() { [ -d /run/systemd/system ]; }
+
+post_install() {
+  running || return 0
+  systemctl daemon-reload
+  udevadm control --reload
+  systemctl start nexus-charge.socket nexus-charge.service || :
+}
+
+post_upgrade() {
+  running || return 0
+  systemctl daemon-reload
+  udevadm control --reload
+  systemctl restart nexus-charge.socket || :
+  systemctl restart nexus-charge.service || :
+}
+
+# Without the service nobody would ever lift the limit again.
+pre_remove() {
+  running || return 0
+  systemctl stop nexus-charge.socket nexus-charge.service || :
+  python3 -I /usr/lib/nexus-charge/nexus-charged release || echo "The charger did not take the limit of 100% back. Restart the phone."
+}
+
+post_remove() {
+  running || return 0
+  systemctl daemon-reload
+  udevadm control --reload
+}

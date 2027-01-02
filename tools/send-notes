@@ -30,7 +30,7 @@ for f in names:
 if bad:
     sys.exit("Not sent. Take this out first:\n" + "\n".join(bad))
 pack = io.BytesIO()
-with tarfile.open(fileobj=pack, mode="w") as t:
+with tarfile.open(fileobj=pack, mode="w", dereference=True) as t:
     for f in names:
         t.add(f, os.path.relpath(f, base), filter=lambda i: i.replace(uid=0, gid=0, uname="", gname="", mode=0o600, deep=False))
 # Unpacked beside the old ones first, so the phone never has half of them.

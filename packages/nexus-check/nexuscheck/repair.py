@@ -11,9 +11,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 from . import files as rules_for, phone
@@ -21,7 +23,22 @@ from . import files as rules_for, phone
 OWN = [".config/" + x for x in ("hypr", "nexus", "quickshell", "uwsm", "systemd", "environment.d", "foot", "pipewire", "wireplumber", "autostart", "xdg-desktop-portal",
                                 "fontconfig", "gtk-3.0", "gtk-4.0", "mimeapps.list", "hyprland-mimeapps.list", "xdg-terminals.list", "chromium-flags.conf", "brave-flags.conf", "perfguard")] \
     + [".local/share/applications", ".local/share/systemd", ".bashrc", ".bash_profile", ".profile"]
-SYSTEM = ["/etc", "/usr/local"]
+SYSTEM = [
+    "/etc", "/usr/local",
+    "/usr/lib/nexus-check", "/usr/lib/nexus-perfguard", "/usr/lib/nexus-faultguard",
+    "/usr/bin/nexus-check", "/usr/bin/perfguard", "/usr/bin/faultguard",
+    "/usr/lib/systemd/system/nexus-asteroids-rmtfs.service",
+    "/usr/lib/systemd/system/nexus-asteroids-rmtfs.service.d",
+    "/usr/lib/systemd/system/rmtfs.service",
+    "/usr/lib/systemd/system/perfguardd.service",
+    "/usr/lib/systemd/system/faultguardd.service",
+    "/usr/lib/systemd/system/faultguard-stuck.service",
+    "/usr/lib/systemd/system/nexus-check-recover.service",
+    "/usr/lib/udev/rules.d/10-nexus-storage.rules",
+    "/usr/lib/udev/rules.d/80-asteroids-gpu.rules",
+    "/usr/lib/udev/rules.d/80-asteroids-ufs-pm.rules",
+    "/usr/lib/systemd/sleep.conf.d/10-nexus.conf",
+]
 SKIP = re.compile(r"^/etc/(resolv\.conf|adjtime|mtab|ld\.so\.cache|\.updated|pacman\.d/gnupg(/.*)?)$|^/etc/.*\.pwd\.lock$")
 ROOT = "/var/lib/faultguard/undo"
 BIG = 4 << 20
@@ -159,30 +176,44 @@ def changed(folder):
 def restore(folder, f, when="/before"):
     """Put one file back. Returns '' or why not."""
     p, was = f["path"], f["was"]
-    if look(p) == was:
+    here = look(p)
+    if here == was:
         return ""
-    if look(p) != f["now"]:
+    if here != f["now"]:
         return "changed again since the repair, left as it is"
+    if os.geteuid() == 0 and not trusted(p):
+        return "path is no longer in a trusted root-owned directory"
     if was is None:
         os.unlink(p)
         return ""
     if "big" in was:
         return "too large, it was not copied"
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    new = p + ".faultguard"
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(new)
+    parent = os.path.dirname(p)
+    os.makedirs(parent, exist_ok=True)
     if "link" in was:
-        os.symlink(was["link"], new)
+        new = os.path.join(parent, f".nexus-restore-{secrets.token_hex(6)}")
+        try:
+            os.symlink(was["link"], new)
+            if os.geteuid() == 0:
+                os.chown(new, was["uid"], was["gid"], follow_symlinks=False)
+            os.replace(new, p)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(new)
+            raise
     else:
-        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as to, open(folder + when + p, "rb") as old:
-            shutil.copyfileobj(old, to)
-    if os.geteuid() == 0:
-        os.chown(new, was["uid"], was["gid"], follow_symlinks=False)
-    if "link" not in was:
-        os.chmod(new, was["mode"])
-    os.replace(new, p)
+        fd, new = tempfile.mkstemp(dir=parent, prefix=".nexus-restore-")
+        try:
+            with os.fdopen(fd, "wb") as to, open(folder + when + p, "rb") as old:
+                shutil.copyfileobj(old, to)
+                if os.geteuid() == 0:
+                    os.fchown(to.fileno(), was["uid"], was["gid"])
+                os.fchmod(to.fileno(), was["mode"])
+            os.replace(new, p)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(new)
+            raise
     return ""
 
 
@@ -340,8 +371,8 @@ def put_back_packages(changed, call=subprocess.call, here=packages):
             add.append(f)
         else:
             bad.append([name, f"version {was} is no longer on the phone"])
-    if add and call(["pacman", "-U", "--noconfirm", *add]):
-        bad.append(["packages", "pacman refused the old versions"])
     if drop and call(["pacman", "-R", "--noconfirm", *drop]):
         bad.append(["packages", "pacman refused to remove " + ", ".join(drop)])
+    if add and call(["pacman", "-U", "--noconfirm", *add]):
+        bad.append(["packages", "pacman refused the old versions"])
     return bad

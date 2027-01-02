@@ -98,11 +98,12 @@ class Store:
                 with os.fdopen(fd, "w") as f:
                     f.write(text)
         for n in self.numbers()[:-KEEP]:
-            with acting_as(self.uid, self.gid), contextlib.suppress(OSError):
-                os.unlink(f"{self.dir}/report-{n:03d}.json")
-                os.unlink(f"{self.dir}/report-{n:03d}.md")
+            with acting_as(self.uid, self.gid):
+                for p in (f"{self.dir}/report-{n:03d}.json", f"{self.dir}/report-{n:03d}.md",
+                          f"{self.dir}/done-{n:03d}.json", f"{os.path.dirname(self.dir)}/answers/answer-{n:03d}.md"):
+                    with contextlib.suppress(OSError):
+                        os.unlink(p)
                 shutil.rmtree(f"{os.path.dirname(self.dir)}/repairs/case-{n:03d}", ignore_errors=True)
-                os.unlink(f"{self.dir}/done-{n:03d}.json")
         return base + ".json"
 
     def read(self, number):

@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Everything that can be checked without the phone.
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+pytest -q -p no:cacheprovider test
+# The service loses its one important right with this setting.
+if grep -q '^ProtectClock=' systemd/nexus-alarm.service; then echo "FAIL: ProtectClock= takes the wake-up timer away"; exit 1; fi
+echo "nexus-alarm tests passed"

@@ -229,8 +229,9 @@ def remove(path):
         def again(fn, p, exc):
             if not isinstance(exc, PermissionError): raise exc
             for q in (os.path.dirname(p), p):
-                if not os.path.islink(q) and os.path.isdir(q) and q.startswith(path): os.chmod(q, os.stat(q).st_mode | 0o700)
-            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+                if not os.path.islink(q) and os.path.isdir(q) and (q == path or q.startswith(path + "/")):
+                    os.chmod(q, os.stat(q).st_mode | 0o700)
+            shutil.rmtree(p, onexc=again) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
         shutil.rmtree(path, onexc=again)
     else: os.unlink(path)
 
@@ -246,9 +247,21 @@ class Job:
 
     def _file(self, a, b, sync):
         with open(a, "rb") as i, open(b, "xb") as o:
+            use_sf = True
             while True:
                 if self.stop.is_set(): raise Stopped
-                n = os.sendfile(o.fileno(), i.fileno(), None, 4 << 20)
+                if use_sf:
+                    try:
+                        n = os.sendfile(o.fileno(), i.fileno(), None, 4 << 20)
+                    except OSError as e:
+                        if e.errno not in (errno.EINVAL, errno.ENOSYS): raise
+                        use_sf = False
+                        continue
+                else:
+                    chunk = i.read(4 << 20)
+                    if not chunk: break
+                    o.write(chunk)
+                    n = len(chunk)
                 if n == 0: break
                 self.done += n; self.tell(self.done, self.total)
             if sync: o.flush(); os.fsync(o.fileno())
@@ -380,22 +393,26 @@ def trashes():
     return [(t, r) for t, r in out if os.path.isdir(os.path.join(t, "files")) and not os.path.islink(t)]
 
 
+def origin_in(path, t, r):
+    note = os.path.join(t, "info", os.path.basename(path) + ".trashinfo")
+    try: m = re.search(r"^Path=(.*)$", open(note).read(), re.M)
+    except OSError: m = None
+    return note, os.path.normpath(os.path.join(r, os.fsdecode(unquote_to_bytes(m[1])))) if m else ""
+
+
 def origin(path):
     for t, r in trashes():
         if os.path.dirname(path) == os.path.join(t, "files"):
-            note = os.path.join(t, "info", os.path.basename(path) + ".trashinfo")
-            try: m = re.search(r"^Path=(.*)$", open(note).read(), re.M)
-            except OSError: m = None
-            return note, os.path.normpath(os.path.join(r, os.fsdecode(unquote_to_bytes(m[1])))) if m else ""
+            return origin_in(path, t, r)
     raise Trouble("That is not in the trash.")
 
 
 def trash_items():
     out = []
-    for t, _ in trashes():
+    for t, r in trashes():
         for n in os.listdir(os.path.join(t, "files")):
             p = os.path.join(t, "files", n)
-            try: i = item(p); note, home = origin(p); i["time"] = int(os.stat(note).st_mtime) if os.path.exists(note) else i["time"]
+            try: i = item(p); note, home = origin_in(p, t, r); i["time"] = int(os.stat(note).st_mtime) if os.path.exists(note) else i["time"]
             except OSError: continue
             i["name"] = show(os.path.basename(home) or n); i["where"] = show(os.path.dirname(home)).replace(HOME, "Home", 1) if home else ""; out.append(i)
     return sorted(out, key=lambda i: -i["time"])

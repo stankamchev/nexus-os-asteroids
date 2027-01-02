@@ -3,11 +3,13 @@
 # Run the Nexus shell and start it again if it crashes. A crash while locked
 # stays locked: the new shell asks to take the lock over.
 conf=${NEXUS_SHELL:-/usr/share/nexus/shell}
-marker=${XDG_RUNTIME_DIR:-/tmp}/nexus-started
+rt=${XDG_RUNTIME_DIR:-/tmp/nexus-$(id -u)}
+[ -d "$rt" ] || mkdir -m 700 -p "$rt"
+marker=$rt/nexus-started
 if [ -e "$marker" ]; then export NEXUS_RESTARTED=1; fi
 : > "$marker"
 # Only one of these: after a compositor restart, replace the old one.
-pidfile=${XDG_RUNTIME_DIR:-/tmp}/nexus-shell.pid
+pidfile=$rt/nexus-shell.pid
 old=$(cat "$pidfile" 2>/dev/null)
 if [ -n "$old" ] && [ "$old" != $$ ] && grep -qs nexus-shell "/proc/$old/cmdline"; then
   kill "$old" 2>/dev/null; pkill -u "$(id -u)" -f "^quickshell -n -p $conf" 2>/dev/null

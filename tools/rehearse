@@ -7,9 +7,12 @@ pk=$1 user=$2 tool=$3 after=${4:-/dev/null}
 sums() { sha256sum /etc/pacman.conf /etc/os-release /etc/sddm.conf.d/* /etc/sudoers.d/* "/home/$user/.bashrc" /usr/lib/waydroid/tools/helpers/lxc.py /var/lib/waydroid/lxc/waydroid/config 2>/dev/null; pacman -Q | sha256sum; ls -la "/home/$user/.config" | sha256sum; }
 before=$(sums)
 in=$(mktemp /run/nx-in.XXXX)
+T=$(mktemp -d /run/nxT.XXXX)
+trap 'rm -f "$in"; rmdir "$T" 2>/dev/null || true' EXIT
 cat > "$in" <<'IN'
 set -u
-T=$(mktemp -d /run/nxT.XXXX); mount -t tmpfs -o size=1500m,mode=755 tmpfs "$T"
+mount -t tmpfs -o size=1500m,mode=755 tmpfs "$NX_T"
+T=$NX_T
 layer() { local n=$1 at=$2; mkdir -p "$T/$n.u" "$T/$n.w" "$T/m"; mount -t overlay overlay -o "lowerdir=$at,upperdir=$T/$n.u,workdir=$T/$n.w" "$T/m$at" || exit 9; }
 layer root /
 i=0; while read -r at type; do
@@ -23,6 +26,5 @@ cp "$NX_TOOL" "$T/m/nx-tool"; cat "$NX_AFTER" > "$T/m/nx-after"
 chroot "$T/m" /bin/bash /nx-tool "$NX_PK" "$NX_USER"; echo "tool exit $?"
 chroot "$T/m" /bin/bash /nx-after "$NX_USER"
 IN
-NX_PK=$pk NX_USER=$user NX_TOOL=$tool NX_AFTER=$after unshare -m -n -p -f --propagation private bash "$in"
-rm -f "$in"
+NX_T=$T NX_PK=$pk NX_USER=$user NX_TOOL=$tool NX_AFTER=$after unshare -m -n -p -f --propagation private bash "$in"
 [[ $(sums) == "$before" ]] && echo "REAL SYSTEM UNCHANGED" || echo "REAL SYSTEM CHANGED"

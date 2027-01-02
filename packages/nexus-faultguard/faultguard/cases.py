@@ -95,9 +95,11 @@ class Cases:
         for old in sorted(self.all)[:-KEEP]:
             if self.all[old]["status"] != "OPEN" and old not in self.needed():
                 x = self.all.pop(old)
-                with acting_as(self.uid, self.gid), contextlib.suppress(OSError):
-                    os.unlink(f"{self.dir}/case-{old:03d}.json")
-                    os.unlink(f"{self.reports}/{x['report']}")
+                with acting_as(self.uid, self.gid):
+                    for p in (f"{self.dir}/case-{old:03d}.json", f"{self.reports}/{x['report']}",
+                              f"{os.path.dirname(self.dir)}/answers/answer-{old:03d}.md"):
+                        with contextlib.suppress(OSError):
+                            os.unlink(p)
                     shutil.rmtree(f"{os.path.dirname(self.dir)}/repairs/case-{old:03d}", ignore_errors=True)
                 for d in repair.steps(old):
                     shutil.rmtree(d, ignore_errors=True)

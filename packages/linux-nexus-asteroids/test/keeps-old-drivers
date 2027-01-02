@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Installing the next kernel must leave the running one its drivers. Plays pacman's three steps in a folder.
+set -euo pipefail; cd "$(dirname "$0")/.."; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail() { echo "FAIL $*" >&2; exit 1; }
+uname() { echo "$running"; }
+. ./linux-nexus-asteroids.install; _modules=$t
+make() { mkdir -p "$t/$1/kernel"; echo "$2" > "$t/$1/kernel/a.ko"; touch "$t/$1/modules.order"; }
+step() { pre_upgrade; rm -rf "$t/$1/kernel/a.ko" "$t/$1/modules.order"; rmdir "$t/$1/kernel" "$t/$1" 2>/dev/null || :; make "$2" "$3"; post_upgrade; [ ! -e "$t/.keep" ] || fail "left a copy"; }
+
+running=old; make old 1; echo 1 > "$t/old/modules.dep"; touch "$t/old/kernel/by-hand.ko"; step old new 2 >/dev/null
+[ "$(cat "$t/old/kernel/a.ko" "$t/old/modules.dep" "$t/new/kernel/a.ko")" = $'1\n1\n2' ] && [ -e "$t/old/modules.order" ] && [ -e "$t/old/kernel/by-hand.ko" ] || fail "the running kernel lost its drivers"
+step new new 3; [ "$(cat "$t/new/kernel/a.ko" "$t/old/kernel/a.ko")" = $'3\n1' ] || fail "the same kernel packed again"
+running=new; step new newer 4 >/dev/null; [ "$(cat "$t"/{old,new,newer}/kernel/a.ko)" = $'1\n3\n4' ] || fail "the next one"
+running=gone; step newer last 5; [ ! -e "$t/gone" ] || fail "invented a kernel"
+echo "ok   the running kernel keeps its drivers"

@@ -6,10 +6,12 @@
 #   modules.tar.zst
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-base=${KERNEL_BASE:-$HOME/omamobile-kernel}; src=$base/wt-nexus; out=$base/out-nexus; s1=$base/out-nexus-stage1
+v=$(sed -n 's/^CONFIG_LOCALVERSION="-\(nexus[0-9]*\)"$/\1/p' "$here/config")   # every version has its own folders, so an older kernel stays whole
+[ -n "$v" ] || { echo "FAILED: no version name in config" >&2; exit 1; }
+base=${KERNEL_BASE:-$HOME/omamobile-kernel}; src=$base/wt-$v; out=$base/out-$v; s1=$base/out-$v-stage1
 old=${OLD_OUT:-$HOME/Work/omamobile-port/out/asteroids}     # start-up part (initramfs, busybox, kexec): still to be replaced by our own
 tools=${TOOLCHAIN:-$HOME/.cache/omamobile/toolchain}; commit=7ac3b99b38a0
-res=${RESULT:-$base/nexus-result}; jobs=${JOBS:-10}
+res=${RESULT:-$base/$v-result}; jobs=${JOBS:-10}
 export PATH="$tools/clang-r596125/bin:$PATH" LOCALVERSION= KBUILD_BUILD_USER=nexus KBUILD_BUILD_HOST=nexus-os
 say() { printf '== %s\n' "$*"; }; die() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 k() { nice -n 15 make -s -C "$src" O="$1" ARCH=arm64 LLVM=1 -j"$jobs" "${@:2}"; }

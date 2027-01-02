@@ -56,7 +56,7 @@ PanelWindow {
     if (k === "wifi" && Sys.wifi) return Sys.wifiName || "ON"
     if (k === "data" && Sys.data) return (Sys.carrier || "ON").toUpperCase()
     if (k === "voice") return Sys.listening ? "LISTENING" : Sys.voice ? "STANDBY" : "OFF"
-    if (k === "agent") return Sys.agent === "agy" ? "ANTIGRAVITY" : Sys.agent.toUpperCase() || "SET UP"
+    if (k === "agent") return Sys.agent === "agy" ? "ANTIGRAVITY" : Sys.agent.toUpperCase() || (Sys.canDo ? "NO AI YET" : "SET UP")
     if (k === "lang") return (Sys.sw.lang || "us").toUpperCase()
     if (k === "timeout") return Sys.timeout < 60 ? Sys.timeout + " SEC" : Sys.timeout / 60 + " MIN"
     if (k === "keyboard") return "SHOW / HIDE"
@@ -94,10 +94,17 @@ PanelWindow {
       height: pages.y + pages.height + 26 + (root.wide ? 66 : 128)
       MouseArea { anchors.fill: parent }
       Label { id: big; x: 20; y: 12; text: Qt.formatTime(root.time, "HH:mm"); font.pixelSize: 28; color: Theme.amber }
-      Label { anchors { left: big.right; leftMargin: 12; baseline: big.baseline } text: Qt.formatDate(root.time, "ddd d MMM").toUpperCase(); opacity: 0.8 }
+      Label { id: date; anchors { left: big.right; leftMargin: 12; baseline: big.baseline; baselineOffset: Sys.canAlarm ? -15 : 0 } text: Qt.formatDate(root.time, "ddd d MMM").toUpperCase(); opacity: 0.8 }
+      Row {
+        visible: Sys.canAlarm; anchors { left: date.left; top: date.bottom; topMargin: 1 } spacing: 5
+        Icon { code: 0xF0020; font.pixelSize: 15 }
+        Label { text: Alarms.next ? Alarms.when(Alarms.next) : "ALARMS"; color: Theme.amber }
+      }
+      MouseArea { visible: Sys.canAlarm; width: 190; height: 56; onClicked: root.detail("alarm") }
       Row {
         anchors { right: parent.right; rightMargin: 20 } y: 18; spacing: 20
-        Label { text: Sys.battery + "%"; anchors.verticalCenter: parent.verticalCenter }
+        Label { text: Sys.battery + "%"; color: Sys.canCharge ? Theme.amber : Theme.text; anchors.verticalCenter: parent.verticalCenter
+          MouseArea { visible: Sys.canCharge; anchors { fill: parent; leftMargin: -12; rightMargin: -11; topMargin: -16; bottomMargin: -14 } onClicked: root.detail("battery") } }
         Icon { code: 0xF033E; MouseArea { anchors { fill: parent; margins: -9 } onClicked: root.lock() } }
         Icon { code: 0xF0425; MouseArea { anchors { fill: parent; margins: -9 } onClicked: root.power() } }
       }

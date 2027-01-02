@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Orders for smart charging
+
+[Socket]
+ListenStream=/run/nexus-charge/sock
+# Only the owner of the phone, and the service checks it again.
+SocketUser=1000
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

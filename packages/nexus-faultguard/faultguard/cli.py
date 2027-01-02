@@ -111,10 +111,11 @@ def with_notes(case, question):
     """Our own notes stay in the owner's folder, so they join here and not in the service."""
     from nexuscheck import notes
     from perfguard.prompt import TASK
-    from perfguard.redact import Redactor
+    from perfguard.redact import Redactor, identifiers
+    from perfguard.fs import Fs
     c = rpc("get_case", case=case)
     words = [c["title"], c["name"], c["unit"], c["frame"], (c.get("package") or {}).get("name"), *c["text"][:3], *c["log"][-3:]]
-    return notes.into(question, " ".join(str(x) for x in words if x), TASK, Redactor().text)[0]
+    return notes.into(question, " ".join(str(x) for x in words if x), TASK, Redactor(identifiers(Fs())).text)[0]
 
 
 def prompt(a):

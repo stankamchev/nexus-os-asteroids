@@ -25,7 +25,7 @@ Item {
       anchors.horizontalCenter: parent.horizontalCenter; y: 18; width: 51; height: 51; radius: 8; color: root.chosen ? "#5a4426" : "#372f25"; border { width: 1; color: root.chosen ? "#94703c" : "#64502f" }
       Ic { anchors.centerIn: parent; s: 28; name: root.icon; opacity: root.it.broken ? 0.4 : 1 }
     }
-    Image { id: pic; x: 8; y: 8; width: parent.width - 16; height: 68; asynchronous: true; autoTransform: true; fillMode: Image.PreserveAspectCrop; sourceSize.width: 480; source: root.it.kind === "image" && root.it.size < 60e6 ? "file://" + root.it.path : "" }
+    Image { id: pic; x: 8; y: 8; width: parent.width - 16; height: 68; asynchronous: true; autoTransform: true; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(256, 256); source: root.it.kind === "image" && root.it.size < 60e6 ? "file://" + root.it.path : "" }
     Txt { x: 8; y: 81; width: parent.width - 16; horizontalAlignment: Text.AlignHCenter; text: root.it.name; elide: Text.ElideMiddle; font { pixelSize: 15; weight: Font.DemiBold } }
     Txt { x: 8; y: 104; width: parent.width - 16; horizontalAlignment: Text.AlignHCenter; text: root.facts; color: root.chosen ? "#C9BFAE" : Theme.soft; font { family: Theme.sans; pixelSize: 13 } }
   }

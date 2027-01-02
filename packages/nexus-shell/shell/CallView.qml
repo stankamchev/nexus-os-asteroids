@@ -35,6 +35,11 @@ Item {
     anchors { right: parent.right; rightMargin: 20 } y: 44
     onClicked: Calls.hidden = true
   }
+  Button {
+    visible: !root.incoming && Alarms.ringing !== null; width: 190; height: 44; text: "ALARM IS RINGING"; on: true
+    x: 20; y: 38
+    onClicked: Calls.hidden = true // the alarm is behind
+  }
   Ring {
     anchors.horizontalCenter: parent.horizontalCenter; y: 84; width: 230; height: 230
     wave: true; live: root.visible && Sys.screenOn && (root.incoming || (root.call !== null && root.call.state === "active"))
@@ -56,15 +61,15 @@ Item {
     columns: 3; spacing: 7
     Repeater {
       model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
-      Button { required property string modelData; width: 86; height: 42; text: modelData; size: 20; onClicked: { root.typed += modelData; Calls.send("dtmf " + root.call.id + " " + modelData) } }
+      Button { required property string modelData; width: 86; height: 42; text: modelData; size: 20; onClicked: { if (root.call) { root.typed += modelData; Calls.send("dtmf " + root.call.id + " " + modelData) } } }
     }
   }
   Row {
     visible: root.incoming
     anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 90 }
     spacing: 110
-    Round { size: 84; code: 0xF03F5; text: "DECLINE"; tint: Theme.warn; onClicked: Calls.send("hangup " + root.call.id) }
-    Round { size: 84; code: 0xF03F2; text: "ANSWER"; tint: "#8FB573"; onClicked: Calls.send("accept " + root.call.id) }
+    Round { size: 84; code: 0xF03F5; text: "DECLINE"; tint: Theme.warn; onClicked: if (root.call) Calls.send("hangup " + root.call.id) }
+    Round { size: 84; code: 0xF03F2; text: "ANSWER"; tint: "#8FB573"; onClicked: if (root.call) Calls.send("accept " + root.call.id) }
   }
   Column {
     id: controls
@@ -77,7 +82,7 @@ Item {
       Round { code: 0xF061C; text: "KEYPAD"; on: root.keys; onClicked: root.keys = !root.keys }
       Round { code: 0xF04C3; text: "SPEAKER"; on: Calls.speaker; onClicked: Calls.send("speaker " + (Calls.speaker ? "off" : "on")) }
     }
-    Round { anchors.horizontalCenter: parent.horizontalCenter; size: 80; code: 0xF03F5; text: "END"; tint: Theme.warn; onClicked: Calls.send("hangup " + root.call.id) }
+    Round { anchors.horizontalCenter: parent.horizontalCenter; size: 80; code: 0xF03F5; text: "END"; tint: Theme.warn; onClicked: if (root.call) Calls.send("hangup " + root.call.id) }
   }
   // At the ear: black and deaf to touch
   Rectangle { anchors.fill: parent; color: "black"; visible: Calls.near && !Calls.speaker; MouseArea { anchors.fill: parent } }

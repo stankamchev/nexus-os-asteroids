@@ -16,14 +16,20 @@ pactl list short sinks 2>/dev/null | grep -q 'RUNNING$' && refuse "audio is play
 mmcli -m any --voice-list-calls 2>/dev/null | grep -q '/Call/' && refuse "a call is active"
 [[ ${1:-} == --check ]] && { echo ok; exit 0; }
 
-ok=/sys/power/suspend_stats/success; before=$(<"$ok")
+ok=/sys/power/suspend_stats/success
+[[ -r $ok ]] || refuse "suspend_stats unavailable"
+before=$(<"$ok")
+# Re-check panel DPMS right before suspending so a simultaneous wake is never raced.
+for dpms in /sys/class/drm/card*-DSI-*/dpms; do
+  [[ -r $dpms && $(<"$dpms") == On ]] && refuse "screen woke up"
+done
 systemctl suspend || refuse "systemctl suspend failed"
 for ((i = 0; i < 60; i++)); do
-  sleep 0.5
   if [[ $(<"$ok") != "$before" ]]; then
     irq=$(cat /sys/power/pm_wakeup_irq 2>/dev/null)
     if [[ -n $irq ]] && awk -v i="$irq:" '$1==i' /proc/interrupts | grep -q 'pmic_pwrkey'; then echo power; else echo other; fi
     exit 0
   fi
+  sleep 0.5
 done
 refuse "the phone did not suspend"

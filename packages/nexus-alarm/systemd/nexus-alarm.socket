@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Orders for the alarm clock
+
+[Socket]
+ListenStream=/run/nexus-alarm/socket
+# Everybody may connect; the service itself answers only root and the phone's user.
+SocketMode=0666
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# nexus-boost allow UID   as root, when somebody logs in: lets the next one work
+# nexus-boost session     as that person, when the screen starts: sets the two limits
+# Runs once and ends. The files exist only in a kernel with CONFIG_UCLAMP_TASK_GROUP; without them nothing happens.
+set -eu
+FLOOR=20    # % of the fastest core: everything that draws the screen gets at least this speed while it works
+CEILING=50  # %: background.slice never asks for more
+top=${NEXUS_CGROUP:-/sys/fs/cgroup}
+set_to() { [ ! -w "$1" ] || echo "$2" > "$1"; }
+
+case ${1:-} in allow) uid=${2:-} ;; session) uid=$(id -u) ;; *) uid= ;; esac
+case $uid in '' | *[!0-9]*) echo "usage: nexus-boost allow UID | session" >&2; exit 2 ;; esac
+slice=$top/user.slice/user-$uid.slice; manager=$slice/user@$uid.service
+
+if [ "$1" = allow ]; then
+  # A floor counts only up to what every group above it allows.
+  for d in "$top/user.slice" "$slice" "$manager"; do set_to "$d/cpu.uclamp.min" $FLOOR; done
+else
+  # Hyprland, the shell, the sound server and the apps started from the shell are all in here.
+  # Usually they share the slice's own setting; a unit has its own only if somebody gave a unit in here a weight.
+  for d in "$manager/session.slice" "$manager/session.slice"/*/; do set_to "${d%/}/cpu.uclamp.min" $FLOOR; done
+  set_to "$manager/background.slice/cpu.uclamp.max" $CEILING
+fi

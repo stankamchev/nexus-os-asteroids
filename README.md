@@ -54,6 +54,10 @@ The PERF_GUARD, FAULT_GUARD and Files pictures show made-up test data.
 | [`packages/linux-nexus-asteroids`](packages/linux-nexus-asteroids) | The kernel: patches, settings and build script for Linux 7.3-rc6 |
 | [`packages/nexus-device-asteroids`](packages/nexus-device-asteroids) | Hardware support: modem, sensors, cameras, sound, graphics, USB |
 | [`packages/nexus-shell`](packages/nexus-shell) | The phone interface: home, lock, quick settings, keyboard, calls |
+| [`packages/nexus-do`](packages/nexus-do) | Carries out simple orders in English and Bulgarian, without AI |
+| [`packages/nexus-alarm`](packages/nexus-alarm) | Alarms, timers and reminders that wake the phone |
+| [`packages/nexus-charge`](packages/nexus-charge) | Smart charging: stops at 80%, full in time for the alarm |
+| [`packages/nexus-boost`](packages/nexus-boost) | Lowest speed for what draws the screen; needs kernel nexus2 |
 | [`packages/nexus-system`](packages/nexus-system) | System settings and `nexus-update` |
 | [`packages/nexus-perfguard`](packages/nexus-perfguard) | PERF_GUARD: what slows or drains the phone |
 | [`packages/nexus-faultguard`](packages/nexus-faultguard) | FAULT_GUARD: crashes, failed services, broken packages |
@@ -62,7 +66,7 @@ The PERF_GUARD, FAULT_GUARD and Files pictures show made-up test data.
 | [`packages/nexus-video`](packages/nexus-video) | Lets Brave use the phone's video chip |
 | [`packages/nexus-waydroid`](packages/nexus-waydroid) | Keeps Android apps away from storage and cameras |
 | [`packages/obsidian-bin`](packages/obsidian-bin) | Obsidian, packed from its official build |
-| [`tools`](tools) | `repack`, `rehearse`, `send-notes` and a memory speed test |
+| [`tools`](tools) | `repack`, `rehearse`, `send-notes`, `measure-phone` and a memory speed test |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | How the phone was installed, step by step |
 | [`docs/images`](docs/images) | The pictures on this page |
 

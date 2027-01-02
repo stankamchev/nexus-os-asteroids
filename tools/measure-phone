@@ -1,0 +1,456 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""measure-phone ROOT@PHONE OUT.json        measure how quickly the phone reacts (about 3 minutes, screen on)
+measure-phone --compare A.json B.json    what is different, and what is only noise
+
+Run it from the PC. Before: unlock the phone, switch STAY AWAKE on in the quick settings, lay it down and leave it.
+It refuses when the phone is locked, in a call, hot or under 30%. It opens a terminal, the Files app and Brave with an
+empty profile of its own, and closes them again. Nothing of it stays on the phone, and OUT.json holds only numbers.
+Battery use is not measured here: PERF_GUARD records every sleep (perfguard battery)."""
+import glob
+import json
+import os
+import pwd
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ENDS = signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGALRM
+LIMIT = 300  # seconds; after that the phone side ends itself, even when the cable is out
+
+# One small program for each job. They run on the phone and print or write numbers, nothing else.
+BUSY = "while True: pass\n"
+
+# How late does a program wake up that asked for one millisecond?
+WAKE = """
+import ctypes, json, sys, time
+ctypes.CDLL(None).prctl(29, 1, 0, 0, 0)  # PR_SET_TIMERSLACK: no rounding
+late = []
+for _ in range(1500):
+    t = time.perf_counter_ns(); time.sleep(0.001); late.append((time.perf_counter_ns() - t - 1000000) / 1000)
+late.sort()
+open(sys.argv[1] + ".part", "w").write(json.dumps({"typical": late[750], "slow": late[1485]}))
+import os; os.rename(sys.argv[1] + ".part", sys.argv[1])
+"""
+
+# Five pretended apps of 240 MB in a group that may hold 700 MB, so memory is short in there and nowhere else.
+# One app is used all the time, the others in turns: how long does it take to have an app back?
+SWITCH = """
+import json, mmap, os, time
+SIZE, PART, STEP = 240 << 20, 160 << 20, 1 << 20
+block = b"".join(os.urandom(1400) + bytes(2696) for _ in range(256))
+apps = []
+def use(m):
+    t = time.perf_counter(); sum(memoryview(m)[:PART:4096]); return (time.perf_counter() - t) * 1000
+for _ in range(5):
+    m = mmap.mmap(-1, SIZE, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS); apps.append(m)
+    for i in range(0, SIZE, STEP): m[i:i + STEP] = block
+    use(apps[0])
+often, seldom = [], []
+for turn in range(7):
+    a, b = [], []
+    for m in apps[1:]:
+        b.append(use(m)); a.append(use(apps[0]))
+    often.append(sum(a) / 4); seldom.append(sum(b) / 4)
+print(json.dumps({"often": often[2:], "seldom": seldom[2:]}))  # the first two turns only settle it
+"""
+
+# Scrolls a long page by itself and counts the pictures. The result goes into the window title; no finger is needed.
+PAGE = """<!doctype html><meta charset=utf-8><title>start</title><style>body{font:16px sans-serif;margin:12px}
+div{margin:10px;padding:14px;border-radius:14px;box-shadow:0 3px 9px #0006;background:linear-gradient(90deg,#def,#fed)}</style><body><script>
+for (let i = 0; i < 1500; i++) { const d = document.createElement("div"); d.textContent = ("Row " + i + " lorem ipsum dolor sit amet ").repeat(5); document.body.append(d) }
+let gaps = [], last = 0, from = 0, part = 0
+function step(t) {
+  if (!from) from = last = t
+  else { gaps.push(t - last); last = t }
+  scrollTo(0, 9000 + 9000 * Math.sin(t / 900))
+  if (t - from > 4000) {
+    gaps.sort((a, b) => a - b)
+    document.title = ["NXM", ++part, (gaps.length * 1000 / (t - from)).toFixed(1), gaps[Math.floor(gaps.length * .99)].toFixed(1)].join(" ")
+    gaps = []; from = 0
+  }
+  requestAnimationFrame(step)
+}
+setTimeout(() => requestAnimationFrame(step), 1500)
+</script>"""
+
+
+# ---- on the phone ---------------------------------------------------------------------------------------------------
+
+class Refuse(Exception):
+    pass
+
+
+class Phone:
+    def __init__(self, root=""):
+        self.root, self.token, self.tmp = root, f"nexus-measure-{os.getpid()}-{time.time_ns()}", None
+        self.runs, self.notes = {}, []
+        found = glob.glob(root + "/run/user/*/hypr/*/.socket.sock")
+        if not found:
+            raise Refuse("nobody is logged in on the screen")
+        self.hypr = os.path.dirname(max(found, key=os.path.getmtime))
+        self.run_dir = os.path.dirname(os.path.dirname(self.hypr))
+        self.user = pwd.getpwuid(os.stat(self.hypr).st_uid)
+
+    def read(self, path, default=""):
+        try:
+            with open(self.root + path) as f:
+                return f.read().strip()
+        except OSError:
+            return default
+
+    def say(self, text):
+        print(text, file=sys.stderr, flush=True)  # also ends us when nobody listens any more
+
+    def add(self, name, unit, value, better="lower"):
+        self.runs.setdefault(name, {"unit": unit, "better": better, "runs": []})["runs"].append(round(value, 3))
+
+    def as_user(self, *cmd):
+        r = subprocess.run(["runuser", "-u", self.user.pw_name, "--", "env", f"HOME={self.user.pw_dir}", f"XDG_RUNTIME_DIR={self.run_dir}", *cmd],
+                           capture_output=True, text=True, timeout=15)
+        return r.stdout.strip()
+
+    def ask(self, request):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(self.hypr + "/.socket.sock")
+            s.sendall(request.encode())
+            out = b""
+            while part := s.recv(65536):
+                out += part
+        return out.decode("utf-8", "replace")
+
+    def windows(self):
+        return json.loads(self.ask("j/clients") or "[]")
+
+    # Is it a good moment? ------------------------------------------------------------------------
+    def heat(self):
+        """(battery, hottest processor sensor) in degrees"""
+        hot = [0.0]
+        for zone in glob.glob(self.root + "/sys/class/thermal/thermal_zone*"):
+            zone = zone[len(self.root):]
+            value = self.read(zone + "/temp", "0")
+            if self.read(zone + "/type").startswith("cpu") and value.lstrip("-").isdigit() and int(value) < 150000:
+                hot.append(int(value) / 1000)
+        return self.battery("temp", 0) / 10, max(hot)
+
+    def battery(self, name, default=None):
+        for d in glob.glob(self.root + "/sys/class/power_supply/*"):
+            d = d[len(self.root):]
+            if self.read(d + "/type") == "Battery" and self.read(d + "/scope") != "Device":
+                value = self.read(f"{d}/{name}")
+                if value:
+                    return int(value) if value.lstrip("-").isdigit() else value
+        return default
+
+    def check(self, first=False):
+        try:
+            s = json.loads(self.as_user("quickshell", "ipc", "-p", "/usr/share/nexus/shell", "call", "nexus", "status"))
+            on, locked, call = s["screen"], s["locked"], s.get("call")
+        except (ValueError, KeyError, TypeError, subprocess.SubprocessError, OSError):
+            raise Refuse("the shell does not say whether the phone is locked") from None
+        if locked or not on:
+            raise Refuse("the phone is locked or the screen is off")
+        if call:
+            raise Refuse("there is a call")
+        battery, cpu = self.heat()
+        if battery >= 40 or cpu >= (60 if first else 95):
+            raise Refuse(f"the phone is hot (battery {battery:.0f}, processor {cpu:.0f} degrees)")
+        if not first:
+            return
+        if self.battery("capacity", 0) < 30:
+            raise Refuse("the battery is under 30%")
+        if self.read(f"{self.user.pw_dir}/.local/state/nexus/stay-awake") != "on":
+            raise Refuse("switch STAY AWAKE on first, or the screen goes off in the middle (and off again afterwards)")
+        free = next((int(x.split()[1]) >> 10 for x in self.read("/proc/meminfo").splitlines() if x.startswith("MemAvailable")), 0)
+        if free < 2500:
+            raise Refuse(f"only {free} MB of memory are free: close some apps")
+
+    # Our own programs ----------------------------------------------------------------------------
+    def ours(self):
+        """Everything we started: known by a word in its environment or by our folder in its command."""
+        out, marks = set(), (self.token.encode(), self.tmp.encode())
+        for d in os.listdir("/proc"):
+            if not d.isdigit() or int(d) == os.getpid():
+                continue
+            for name in ("environ", "cmdline"):
+                try:
+                    with open(f"/proc/{d}/{name}", "rb") as f:
+                        text = f.read()
+                    if any(m in text for m in marks):
+                        out.add(int(d))
+                except OSError:
+                    pass
+        return out
+
+    def start(self, command):
+        """As the shell does it: a child of Hyprland, in the same group as every other app."""
+        self.ask(f"dispatch hl.dsp.exec_cmd('env NEXUS_MEASURE={self.token} {command}')")
+
+    def stop_all(self):
+        for sig, wait in ((signal.SIGTERM, 3), (signal.SIGKILL, 3)):
+            end = time.monotonic() + wait
+            for pid in self.ours():
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            while time.monotonic() < end:
+                if not self.ours():
+                    return
+                time.sleep(0.1)
+
+    def opening(self, command):
+        """Seconds from the order to the window."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(self.hypr + "/.socket2.sock")
+            text, t, end = b"", time.monotonic(), time.monotonic() + 25
+            self.start(command)
+            while (left := end - time.monotonic()) > 0:
+                s.settimeout(left)
+                try:
+                    part = s.recv(65536)
+                except TimeoutError:
+                    break
+                if not part:
+                    break
+                now, text = time.monotonic(), text + part
+                *lines, text = text.split(b"\n")
+                for line in lines:
+                    if line.startswith(b"openwindow>>"):
+                        address = "0x" + line[12:].split(b",")[0].decode()
+                        if any(w["address"] == address and w["pid"] in self.ours() for w in self.windows()):
+                            return now - t
+        raise Refuse("an app did not open within 25 s")
+
+    def file(self, name, text=None):
+        path = f"{self.tmp}/{name}"
+        if text is not None:
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, 0o644)
+        return path
+
+    def load(self):
+        for _ in range(os.cpu_count()):
+            self.start("python3 -I " + self.file("busy.py"))
+        time.sleep(1)
+        if len(self.ours()) < os.cpu_count():
+            raise Refuse("the load did not start")
+
+    # The measurements ----------------------------------------------------------------------------
+    def idle(self):
+        def look():
+            rows = {x.split()[0]: [int(y) for y in x.split()[1:]] for x in self.read("/proc/stat").splitlines()}
+            cpu = rows["cpu"][:8]
+            return cpu[3] + cpu[4], sum(cpu), rows["intr"][0], rows["ctxt"][0], time.monotonic()
+        for _ in range(4):
+            a = look()
+            time.sleep(5)
+            b = look()
+            self.add("at rest: processors busy", "%", 100 * (1 - (b[0] - a[0]) / (b[1] - a[1])))
+            self.add("at rest: interrupts", "/s", (b[2] - a[2]) / (b[4] - a[4]))
+            self.add("at rest: switches between programs", "/s", (b[3] - a[3]) / (b[4] - a[4]))
+
+    def wake(self, when):
+        for n in range(4):
+            out = self.file(f"wake-{'busy' if 'busy' in when else 'quiet'}-{n}")
+            self.start(f"python3 -I {self.file('wake.py')} {out}")
+            end = time.monotonic() + 30
+            while not os.path.exists(out):
+                if time.monotonic() > end:
+                    raise Refuse("the wake-up test did not end")
+                time.sleep(0.1)
+            with open(out) as f:
+                r = json.load(f)
+            self.add(f"wake-up, {when}: typical", "us late", r["typical"])
+            self.add(f"wake-up, {when}: slowest 1%", "us late", r["slow"])
+
+    def apps(self):
+        commands = {"terminal": "foot", "Files": "nexus-files", "Brave": "brave"}
+        taken = {str(w.get("class")) for w in self.windows()}
+        for name, command in list(commands.items()):
+            if not shutil.which(command) or (name == "Files" and "nexus-files" in taken):
+                self.notes.append(f"{name} not measured: {'open already' if shutil.which(command) else 'not installed'}")
+                del commands[name]
+        for n in range(3):
+            self.check()
+            for name, command in commands.items():
+                if name == "Brave":
+                    command += f" --user-data-dir={self.tmp}/brave-{n} --no-first-run --no-default-browser-check --password-store=basic about:blank"
+                os.sync()
+                try:
+                    with open("/proc/sys/vm/drop_caches", "w") as f:
+                        f.write("3")  # forget files that were read, so that the first start is a first start
+                except OSError:
+                    self.notes.append("caches could not be emptied: first starts are too fast")
+                for when in ("first", "again"):
+                    time.sleep(1)
+                    self.add(f"open {name}, {when}", "s", self.opening(command))
+                    time.sleep(0.7)
+                    self.stop_all()
+
+    def scroll(self):
+        if not shutil.which("brave"):
+            return
+        self.opening(f"brave --user-data-dir={self.tmp}/brave-s --no-first-run --no-default-browser-check --password-store=basic file://{self.file('page.html')}")
+        seen, end = 0, time.monotonic() + 60
+        while time.monotonic() < end and seen < 10:
+            time.sleep(0.3)
+            mine = self.ours()
+            title = next((w["title"] for w in self.windows() if w["pid"] in mine and str(w["title"]).startswith("NXM ")), "")
+            part = title.split()[1:4]
+            if len(part) < 3 or int(part[0]) <= seen:
+                continue
+            seen = int(part[0])
+            # 1 is the start of the browser; 6 is half with and half without the load
+            when = "quiet" if 2 <= seen <= 5 else "processors busy" if seen >= 7 else None
+            if when:
+                self.add(f"scrolling, {when}: pictures", "/s", float(part[1]), "higher")
+                self.add(f"scrolling, {when}: longest 1% of the gaps", "ms", float(part[2]))
+            if seen == 5:
+                self.load()
+        if seen < 10:
+            self.notes.append("scrolling: not all parts were measured")
+        self.stop_all()
+
+    def switch(self):
+        if len(self.read("/proc/swaps").splitlines()) < 2:
+            self.notes.append("switching apps not measured: no compressed memory")
+            return
+        r = subprocess.run(["systemd-run", "--scope", "--quiet", "-p", "MemoryHigh=700M", "-p", "MemoryMax=1300M", "-p", "MemorySwapMax=1500M",
+                            "env", f"NEXUS_MEASURE={self.token}", "python3", "-I", self.file("switch.py")], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            self.notes.append("switching apps not measured: the test ended early")
+            return
+        r = json.loads(r.stdout)
+        for a, b in zip(r["often"], r["seldom"]):
+            self.add("little memory: back to the app in use", "ms", a)
+            self.add("little memory: back to another app", "ms", b)
+
+    def measure(self):
+        self.check(first=True)
+        self.tmp = tempfile.mkdtemp(prefix="nexus-measure.", dir=self.root + "/var/tmp")
+        space = json.loads(self.ask("j/activeworkspace") or "{}").get("id", 1)
+        before = self.heat()
+        try:
+            os.chown(self.tmp, self.user.pw_uid, self.user.pw_gid)
+            for name, text in (("busy.py", BUSY), ("wake.py", WAKE), ("switch.py", SWITCH), ("page.html", PAGE)):
+                self.file(name, text)
+            time.sleep(3)
+            self.say("1/6 at rest")
+            self.idle()
+            self.say("2/6 waking up")
+            self.wake("quiet")
+            self.say("3/6 opening apps")
+            self.apps()
+            self.check()
+            self.say("4/6 waking up, processors busy")
+            self.load()
+            self.wake("processors busy")
+            self.stop_all()
+            self.check()
+            self.say("5/6 scrolling")
+            self.scroll()
+            self.check()
+            self.say("6/6 little memory")
+            self.switch()
+            self.check()
+        finally:
+            for x in ENDS:  # a second one must not stop the tidying up
+                signal.signal(x, signal.SIG_IGN)
+            self.stop_all()
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            try:
+                self.ask(f"dispatch hl.dsp.focus({{ workspace = '{int(space)}' }})")
+            except (OSError, ValueError):
+                pass
+        profile = subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True).stdout.strip() if shutil.which("powerprofilesctl") else ""
+        boost = self.read(f"/sys/fs/cgroup/user.slice/user-{self.user.pw_uid}.slice/user@{self.user.pw_uid}.service/session.slice/cpu.uclamp.min", "none")
+        # What has to be the same on both sides, or the comparison means nothing.
+        same = {"power mode": profile, "charging": str(self.battery("status", "")), "idle governor": self.read("/sys/devices/system/cpu/cpuidle/current_governor")}
+        return {"kernel": self.read("/proc/sys/kernel/osrelease"), "same": same, "speed floor": boost,
+                "degrees": {"before": before, "after": self.heat()}, "notes": sorted(set(self.notes)), "values": self.runs}
+
+
+def on_phone():
+    def end(*_):
+        raise Refuse("stopped")
+    for s in ENDS:
+        signal.signal(s, end)
+    signal.alarm(LIMIT)
+    root = os.environ.get("NEXUS_ROOT", "")  # only for the tests
+    if not root and os.getuid():
+        sys.exit("Refused: log in as root (root@PHONE)")
+    try:
+        print(json.dumps(Phone(root).measure()))
+    except (Refuse, subprocess.SubprocessError, OSError, ValueError, LookupError) as e:
+        sys.exit(f"Refused: {e}")
+
+
+# ---- on the PC ------------------------------------------------------------------------------------------------------
+
+def verdict(a, b, better):
+    """(text, change in %). Clear only if the medians are further apart than the runs of either side among themselves."""
+    ma, mb = statistics.median(a), statistics.median(b)
+    change = 100 * (mb - ma) / ma if ma else 0.0
+    if len(a) < 3 or len(b) < 3:
+        return "too few runs", change
+    if abs(mb - ma) <= max(max(a) - min(a), max(b) - min(b)) or abs(change) < 3:
+        return "no clear difference", change
+    return ("better" if (mb > ma) == (better == "higher") else "WORSE"), change
+
+
+def number(x):
+    return f"{x:.0f}" if x >= 100 else f"{x:.3g}"
+
+
+def compare(a, b):
+    out = [f"A: {a['kernel']}, speed floor {a['speed floor']}", f"B: {b['kernel']}, speed floor {b['speed floor']}"]
+    out += [f"NOT COMPARABLE, {k}: {v or '?'} / {b['same'].get(k) or '?'}" for k, v in a["same"].items() if v != b["same"].get(k)]
+    if abs(a["degrees"]["before"][1] - b["degrees"]["before"][1]) > 10:
+        out.append("CAREFUL: one side started more than 10 degrees warmer")
+    out += [f"{n}: {x}" for n, d in (("A", a), ("B", b)) for x in d["notes"]]
+    out += ["", f"{'':48}{'A':>9} {'+-':>7}{'B':>9} {'+-':>7}"]
+    for name, x in a["values"].items():
+        y = b["values"].get(name)
+        if not y:
+            out.append(f"{name:48} only in A")
+            continue
+        text, change = verdict(x["runs"], y["runs"], x["better"])
+        cells = "".join(f"{number(statistics.median(r)):>9} {number((max(r) - min(r)) / 2):>7}" for r in (x["runs"], y["runs"]))
+        out.append(f"{name:48}{cells}  {x['unit']:8} {text}" + (f" ({change:+.0f}%)" if text in ("better", "WORSE") else ""))
+    out += [f"{name:48} only in B" for name in b["values"] if name not in a["values"]]
+    return "\n".join(out)
+
+
+def main(args):
+    if args == ["--on-phone"]:
+        return on_phone()
+    if len(args) == 3 and args[0] == "--compare":
+        sides = []
+        for name in args[1:]:
+            with open(name) as f:
+                sides.append(json.load(f))
+        return print(compare(*sides))
+    if len(args) != 2 or args[0].startswith("-"):
+        sys.exit(__doc__)
+    with open(__file__, "rb") as f:
+        r = subprocess.run(["ssh", "-o", "ServerAliveInterval=10", args[0], "python3 -I - --on-phone"], stdin=f, stdout=subprocess.PIPE, timeout=LIMIT + 60)
+    if r.returncode:
+        sys.exit("Nothing was measured.")
+    result = json.loads(r.stdout)
+    with open(args[1], "w") as f:
+        json.dump(result, f, indent=1)
+    for name, x in result["values"].items():
+        print(f"{name:48}{number(statistics.median(x['runs'])):>9} {x['unit']}")
+    print("\n".join(result["notes"] + [f"Saved: {args[1]}. Now switch STAY AWAKE off again."]))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

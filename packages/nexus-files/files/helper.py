@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Runs beside the screens: one JSON request per line in, answers and news out."""
-import ctypes, json, os, queue, struct, subprocess, sys, threading, time
+import ctypes, json, os, queue, select, struct, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from . import ops
 
 
 class Helper:
     def __init__(self, out):
-        self.out, self.lock = out, threading.Lock()
+        self.out, self.lock, self.state_lock = out, threading.Lock(), threading.Lock()
         self.pool = ThreadPoolExecutor(6)
         self.jobs, self.sizes, self.turn = {}, {}, 0
         self.searching = threading.Event()
@@ -21,7 +21,10 @@ class Helper:
             try: self.out.write(line + "\n"); self.out.flush()
             except (BrokenPipeError, ValueError): os._exit(0)
 
-    def changed(self, path): self.say(event="changed", path=ops.enc(path))
+    def changed(self, path):
+        with self.state_lock:
+            self.sizes.clear()
+        self.say(event="changed", path=ops.enc(path))
 
     def take(self, line):
         try: r = json.loads(line)
@@ -44,14 +47,18 @@ class Helper:
 
     def do_list(self, r):
         p = ops.dec(r["path"])
-        size = lambda i: self.sizes.get(i["path"], 0) if i["dir"] else i["size"]
+        with self.state_lock:
+            snap = dict(self.sizes)
+        size = lambda i: snap.get(i["path"], 0) if i["dir"] else i["size"]
         d = ops.listing(p, r.get("hidden", False), r.get("by", "name"), r.get("down", False), size)
-        self.turn += 1
+        with self.state_lock:
+            self.turn += 1
+            turn = self.turn
         self.watch.set(ops.data_trash() + "/files" if p == ops.TRASH else p)
         for i in d["items"]:
             if not i["dir"]: continue
-            if i["path"] in self.sizes: i["size"] = self.sizes[i["path"]]
-            if not i["link"]: self.todo.put((self.turn, i["path"]))
+            if i["path"] in snap: i["size"] = snap[i["path"]]
+            if not i["link"]: self.todo.put((turn, i["path"]))
         return d
 
     def do_size(self, r):
@@ -67,16 +74,26 @@ class Helper:
             if turn != self.turn: continue
             try: n = ops.tree_size(ops.dec(p), lambda: turn != self.turn)
             except Exception: continue  # left the folder, or it is gone
-            if self.sizes.get(p) != n:
-                self.sizes[p] = n
+            with self.state_lock:
+                if len(self.sizes) > 512:
+                    self.sizes.clear()
+                if self.sizes.get(p) != n:
+                    self.sizes[p] = n
+                    notify = True
+                else:
+                    notify = False
+            if notify:
                 self.say(event="size", path=p, size=n)
 
     def do_search(self, r):
-        self.searching.set()
-        mine = self.searching = threading.Event()
+        with self.state_lock:
+            self.searching.set()
+            mine = self.searching = threading.Event()
         found = lambda b: mine.is_set() or self.say(event="found", search=r.get("id"), items=b)
         return {"more": ops.search(ops.dec(r["path"]), r["words"], found, r.get("hidden", False), mine.is_set)}
-    def do_endsearch(self, r): self.searching.set()
+    def do_endsearch(self, r):
+        with self.state_lock:
+            self.searching.set()
 
     # changing
     def do_folder(self, r): return {"path": ops.enc(ops.make_folder(ops.dec(r["path"]), r["name"]))}
@@ -154,6 +171,9 @@ class Watch:
         while True:
             b = os.read(self.fd, 65536)
             time.sleep(.25)  # many changes at once: tell once
+            # Drain any events queued during the debounce sleep so bursts coalesce.
+            while select.select([self.fd], [], [], 0)[0]:
+                b += os.read(self.fd, 65536)
             with self.lock:
                 if self.wd not in self.ids(b): continue
                 p = self.path

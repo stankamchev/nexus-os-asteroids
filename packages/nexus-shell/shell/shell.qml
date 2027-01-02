@@ -19,14 +19,14 @@ ShellRoot {
   readonly property var apps: [...DesktopEntries.applications.values].filter(e => !e.noDisplay).sort((a, b) => a.name.localeCompare(b.name))
   readonly property bool atHome: !Hyprland.focusedWorkspace || Hyprland.focusedWorkspace.id === 1
   function closeAll() { detail.close(); shade.open = launcher.open = recents.open = power.open = agent.open = false }
-  // With no agent ready, asking for one leads to its setup.
-  function openAgent() { closeAll(); if (Sys.agentKnown && Sys.agent === "") detail.page = "agent"; else agent.open = true }
+  // With no agent ready, asking for one leads to its setup. Simple orders need none.
+  function openAgent() { closeAll(); if (Sys.agentKnown && Sys.agent === "" && !Sys.canDo) detail.page = "agent"; else agent.open = true }
   Connections { target: Sys; function onNeedAgent() { root.closeAll(); detail.page = "agent" } }
   function screenOff() { closeAll(); lock.lock(); Sys.dpms(false); sleepDelay.restart() }
-  function wake() { sleepDelay.stop(); Sys.dpms(true) }
+  function wake() { sleepDelay.stop(); if (sleeper.running) sleeper.running = false; Sys.dpms(true) }
   // Back: the open sheet first, then the app, then home.
   function back() {
-    if (Sys.locked) return
+    if (Sys.locked || Alarms.up) return
     if (detail.open) detail.back()
     else if (shade.open || launcher.open || recents.open || power.open || agent.open) closeAll()
     else if (Calls.shown && !Calls.hidden) Calls.hidden = true
@@ -56,13 +56,14 @@ ShellRoot {
     function powerHeld(): void { if (!Sys.screenOn) root.wake(); else if (!Sys.locked) { root.closeAll(); power.open = true } }
     function lock(): void { root.closeAll(); lock.lock() }
     function wake(): void { root.wake() }
-    function home(): void { root.closeAll(); Sys.home() }
+    function home(): void { if (!Sys.locked) { root.closeAll(); Sys.home() } }
     function agent(): void { const o = agent.open; root.closeAll(); if (!o && !Sys.locked) root.openAgent() }
     function launcher(): void { const o = launcher.open; root.closeAll(); launcher.open = !o && !Sys.locked }
     function recents(): void { const o = recents.open; root.closeAll(); recents.open = !o && !Sys.locked }
     function shade(): void { const o = shade.open; root.closeAll(); shade.open = !o && !Sys.locked }
     function back(): void { root.back() }
-    function closeApp(): void { root.closeApp() }
+    function close(): void { root.closeAll() }
+    function closeApp(): void { if (!Sys.locked) root.closeApp() }
     function details(page: string): void { if (!Sys.locked) { root.closeAll(); detail.page = page } }
     function volume(): void { Sys.showVolume() }
     function toast(text: string): void { Sys.say(text) }
@@ -70,8 +71,8 @@ ShellRoot {
   }
 
   // Screen off after the chosen time without touch, asleep 30 s later.
-  IdleMonitor { timeout: Sys.timeout; enabled: Sys.screenOn && !Sys.stayAwake && !Sys.demo; respectInhibitors: true; onIsIdleChanged: if (isIdle) root.screenOff() }
-  Timer { id: sleepDelay; interval: 30000; onTriggered: if (!Sys.screenOn && lock.secure && !Sys.demo) sleeper.running = true }
+  IdleMonitor { timeout: Sys.timeout; enabled: Sys.screenOn && !Sys.stayAwake && !Alarms.lit && !Sys.demo; respectInhibitors: true; onIsIdleChanged: if (isIdle) root.screenOff() }
+  Timer { id: sleepDelay; interval: 30000; onTriggered: if (Alarms.lit) restart(); else if (!Sys.screenOn && lock.secure && !Sys.demo) sleeper.running = true }
   Process {
     id: sleeper
     command: ["nexus-sleep"]
@@ -126,7 +127,7 @@ ShellRoot {
   Timer { id: popTimer; onTriggered: root.unpop() }
   Connections { target: root.pop; function onClosed() { root.pop = null; root.popMore = 0 } }
   PanelWindow {
-    visible: root.pop !== null && !Sys.locked && !shade.open && !(Calls.shown && !Calls.hidden)
+    visible: root.pop !== null && !Sys.locked && !shade.open && !(Calls.shown && !Calls.hidden) && !Alarms.up
     color: "transparent"
     anchors.top: true
     margins.top: 50
@@ -163,14 +164,29 @@ ShellRoot {
     function onRang() { root.closeAll(); if (!Sys.screenOn) root.wake() }
     function onNearChanged() { if (!Calls.speaker && Sys.screenOn) Sys.panel(!Calls.near) }
   }
-  PanelWindow {
-    visible: Calls.shown !== null && !Calls.hidden && !Sys.locked
-    color: Theme.base
-    anchors { top: true; bottom: true; left: true; right: true }
-    exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "nexus-call"
-    WlrLayershell.layer: WlrLayer.Overlay
-    CallView { anchors.fill: parent }
+  LazyLoader {
+    active: Calls.shown !== null && !Calls.hidden && !Sys.locked
+    PanelWindow {
+      color: Theme.base
+      anchors { top: true; bottom: true; left: true; right: true }
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "nexus-call"
+      WlrLayershell.layer: WlrLayer.Overlay
+      CallView { anchors.fill: parent }
+    }
+  }
+
+  Connections { target: Alarms; function onRang() { root.closeAll(); if (!Sys.screenOn) root.wake() } }
+  LazyLoader {
+    active: Alarms.up && !Sys.locked
+    PanelWindow {
+      color: Theme.base
+      anchors { top: true; bottom: true; left: true; right: true }
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "nexus-alarm"
+      WlrLayershell.layer: WlrLayer.Overlay
+      AlarmView { anchors.fill: parent }
+    }
   }
 
   // Wallpaper and home screen in one window: one full picture less to keep and to put together.
@@ -189,7 +205,7 @@ ShellRoot {
         { name: "Phone", code: 0xF03F2, app: root.pick(["org.omamobile.phone", "org.gnome.calls"]) },
         { name: "Browser", code: 0xF059F, app: root.pick(["brave-browser", "chromium", "firefox"]) },
         { name: "Camera", code: 0xF0D5D, app: root.pick(["omacam"]) },
-        { name: "Files", code: 0xF0256, app: root.pick(["org.gnome.nautilus"]) }
+        { name: "Files", code: 0xF0256, app: root.pick(["nexus-files", "org.gnome.nautilus"]) }
       ]
       onOpenAgent: root.openAgent()
       onOpenApps: { root.closeAll(); launcher.open = true }
@@ -216,7 +232,7 @@ ShellRoot {
       anchors { fill: parent; leftMargin: bar.tall ? 11 : 4; rightMargin: bar.tall ? 11 : 4; topMargin: bar.tall ? 9 : 4; bottomMargin: bar.tall ? 3 : 2 }
       arm: 14; cut: 7; backTop: root.atHome && !detail.open ? 0 : -1
       Icon { id: logo; x: 11; anchors.verticalCenter: parent.verticalCenter; code: 0xF303; font.pixelSize: bar.tall ? 30 : 20 }
-      Label { visible: agent.open || Sys.toast !== "" || Calls.hidden; x: 42; y: bar.tall ? 8 : 11; width: 118; font.pixelSize: 11; color: Theme.amber; text: Calls.hidden && Calls.shown ? "CALL " + Calls.time(Calls.current) : Sys.toast || (Sys.listening ? "AGENT // LISTENING" : "AGENT // READY") }
+      Label { visible: agent.open || Sys.toast !== "" || Calls.hidden; x: 42; y: bar.tall ? 8 : 11; width: 124; font.pixelSize: 11; color: Theme.amber; text: Calls.hidden && Calls.shown ? "CALL " + Calls.time(Calls.current) : Sys.toast || agent.header }
       Row {
         visible: !agent.open && Sys.toast === "" && !Calls.hidden; x: bar.tall ? 52 : 42; y: bar.tall ? 7 : 11; spacing: 4
         Repeater {

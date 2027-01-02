@@ -56,7 +56,7 @@ Scope {
       Label { anchors.right: parent.right; anchors.rightMargin: 24; y: 16; font.pixelSize: 12; color: Theme.amber; text: Sys.tech + "  BAT " + Sys.battery + "%" + (Sys.charging ? "+" : "") }
       Item {
         // On top, but it only watches: buttons under the finger still work.
-        anchors.fill: parent; z: 20; visible: !(Calls.shown !== null && !Calls.hidden)
+        anchors.fill: parent; z: 20; visible: !(Calls.shown !== null && !Calls.hidden) && !Alarms.up
         PointHandler {
           id: finger
           readonly property real up: point.pressPosition.y - point.position.y
@@ -147,8 +147,9 @@ Scope {
       }
       Rectangle { anchors { bottom: parent.bottom; bottomMargin: 9; horizontalCenter: parent.horizontalCenter } width: 118; height: 3; radius: 2; color: Theme.text }
       PopCard { visible: root.pop !== null && !root.pad; closed: true; n: root.pop; more: root.popMore; anchors.horizontalCenter: parent.horizontalCenter; y: 50; width: 389; onTapped: root.tell("SWIPE UP TO READ IT") }
-      CallView { anchors.fill: parent; visible: Calls.shown !== null && !Calls.hidden }
+      Loader { anchors.fill: parent; active: Calls.shown !== null && !Calls.hidden; sourceComponent: CallView {} }
       Button { visible: Calls.hidden && Calls.shown !== null; anchors.horizontalCenter: parent.horizontalCenter; y: 40; width: 190; height: 30; size: 12; on: true; text: "CALL " + Calls.time(Calls.current); onClicked: Calls.hidden = false }
+      Loader { anchors.fill: parent; active: Alarms.up; sourceComponent: AlarmView {} }
     }
   }
   SystemClock { id: clock; precision: SystemClock.Minutes; enabled: Sys.screenOn }

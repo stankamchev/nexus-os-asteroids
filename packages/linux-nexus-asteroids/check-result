@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Check a built kernel without a phone: check-result [OLD_IMAGE]. Changes nothing.
 set -uo pipefail
-here=$(cd "$(dirname "$0")" && pwd); base=${KERNEL_BASE:-$HOME/omamobile-kernel}; res=${RESULT:-$base/nexus-result}; out=$base/out-nexus; s1=$base/out-nexus-stage1
+here=$(cd "$(dirname "$0")" && pwd); v=$(sed -n 's/^CONFIG_LOCALVERSION="-\(nexus[0-9]*\)"$/\1/p' "$here/config")
+base=${KERNEL_BASE:-$HOME/omamobile-kernel}; src=$base/wt-$v; res=${RESULT:-$base/$v-result}; out=$base/out-$v; s1=$base/out-$v-stage1
 tools=${TOOLCHAIN:-$HOME/.cache/omamobile/toolchain}; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0
 ok() { if ( "${@:2}" ) >"$t/o" 2>&1; then echo "ok    $1"; else echo "WRONG $1"; head -3 "$t/o"; bad=1; fi; }
 has() { grep -qE "$1" "$2"; }; hasnot() { ! grep -qE "$1" "$2"; }
@@ -26,11 +27,15 @@ ok "first stage knows no storage" hasnot "^CONFIG_(SCSI|MMC|SCSI_UFSHCD|BLK_DEV_
 ok "settings are the saved ones" cmp "$here/config" "$out/.config"
 # With this on, the graphics chip maps nothing of memory lent by the video chip or camera and reads zeros (green pictures).
 ok "pictures can be shared between chips" hasnot "^CONFIG_DMABUF_DEBUG=" "$out/.config"
+perf() { for o in LRU_GEN LRU_GEN_ENABLED UCLAMP_TASK UCLAMP_TASK_GROUP CFS_BANDWIDTH CPU_IDLE_GOV_MENU CPU_IDLE_GOV_TEO; do has "^CONFIG_$o=y" "$out/.config" || { echo "$o is off"; return 1; }; done; }
+ok "the settings for more speed under load are on" perf
 ok "modem driver is a module" has "^CONFIG_QCOM_Q6V5_PAS=m" "$out/.config"
-ok "sleep floor for the memory" has "sleep_floor = true" "$base/wt-nexus/drivers/interconnect/qcom/milos.c"
+ok "sleep floor for the memory" has "sleep_floor = true" "$src/drivers/interconnect/qcom/milos.c"
+gpu() { "$out/scripts/dtc/dtc" -q -I dtb -O dts "$res/work/stage2.dtb" > "$t/dts"; has 'opp-1050000000 \{' "$t/dts" && hasnot 'opp-1150000000 \{' "$t/dts"; }
+ok "graphics chip stops at 1050 MHz" gpu
 # The patches on top of the plain source, in order, must give exactly the source that was built: nothing missing, nothing extra.
 exact() {
-  export GIT_INDEX_FILE=$t/index; cd "$base/wt-nexus" && git read-tree HEAD && for p in "$here"/0*.patch; do git apply --cached "$p" || return 1; done
+  export GIT_INDEX_FILE=$t/index; cd "$src" && git read-tree HEAD && for p in "$here"/0*.patch; do git apply --cached "$p" || return 1; done
   git update-index -q --refresh >/dev/null; git diff --stat --exit-code && [ -z "$(git ls-files --others --exclude-standard)" ]
 }
 ok "the $(ls "$here"/0*.patch | wc -l) patches are exactly what was built" exact
@@ -39,7 +44,7 @@ ok "video chip is on, with the phone's own firmware" has 'vpu20_2v.mbn' "$res/wo
 mkdir "$t/i"; tail -c "$(stat -c %s "$res/work/o.lz4")" "$res/work/initrd.lz4" | lz4 -dc | (cd "$t/i" && cpio -id --quiet)
 ok "only boot_b and userdata may be written" [ "$(cat "$t/i/etc/omamobile-ufs-rw")" = "boot_b userdata" ]
 rel=$(cat "$res/release"); tar -C "$t" --zstd -xf "$res/modules.tar.zst"; m=$t/usr/lib/modules/$rel
-ok "name is $rel" [ "$rel" = 7.3.0-rc6-nexus1 ]
+ok "name is $rel" [ "$rel" = 7.3.0-rc6-nexus2 ]
 ok "every module belongs to this kernel" sh -c "find '$m' -name '*.ko' -print0 | xargs -0 -n200 modinfo -F vermagic | grep -vq '^$rel ' && exit 1 || exit 0"
 ok "module list is complete" sh -c "[ -s '$m/modules.dep.bin' ] && [ \$(find '$m' -name '*.ko' | wc -l) -gt 1700 ]"
 echo "modules: $(find "$m" -name '*.ko' | wc -l), $(du -sh "$m" | cut -f1)"

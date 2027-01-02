@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+import sys
+sys.path[:0] = ["/usr/lib/nexus-do"]
+from nexusdo.cli import main
+main()

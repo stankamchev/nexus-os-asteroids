@@ -3,33 +3,119 @@
 # nexus-wifi list | connect SSID (password on stdin; empty for a known or open
 # network) | forget SSID
 set -u
-known() { nmcli -t -f TYPE,NAME con show | sed -n 's/^802-11-wireless://p' | sed 's/\\\(.\)/\1/g'; }
+
+# Resolve a saved Wi-Fi connection's UUID by exact SSID (avoids passing leading-dash names to nmcli).
+find_uuid() {
+  nmcli -t -f TYPE,UUID,NAME con show 2>/dev/null | awk -v want="$1" '
+    function unesc(s,    out, i, c) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && i < length(s)) { i++; c = substr(s, i, 1) }
+        out = out c
+      }
+      return out
+    }
+    /^802-11-wireless:/ {
+      rest = substr($0, 17)
+      idx = index(rest, ":")
+      if (idx > 0) {
+        uuid = substr(rest, 1, idx - 1)
+        name = unesc(substr(rest, idx + 1))
+        if (name == want) { print uuid; exit }
+      }
+    }'
+}
+
+# Resolve strongest visible AP BSSID by exact SSID (avoids leading-dash SSID being parsed as nmcli option).
+find_bssid() {
+  nmcli -t -f SIGNAL,BSSID,SSID dev wifi list --rescan no 2>/dev/null | awk -v want="$1" '
+    function unesc(s,    out, i, c) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && i < length(s)) { i++; c = substr(s, i, 1) }
+        out = out c
+      }
+      return out
+    }
+    {
+      # Fields are SIGNAL:BSSID(escaped colons):SSID
+      s = $0; n = 0; cur = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && i < length(s)) { i++; cur = cur substr(s, i, 1) }
+        else if (c == ":" && n < 2) { f[++n] = cur; cur = "" }
+        else cur = cur c
+      }
+      f[3] = cur
+      if (f[3] == want && (f[1] + 0) >= best) { best = f[1] + 0; bssid = f[2] }
+    }
+    END { if (bssid != "") print bssid }'
+}
+
 case ${1:-} in
   list)
-    k=$(known)
-    # Strongest entry per name: "USED|SIGNAL|LOCKED|KNOWN|SSID"
-    nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list --rescan "${2:-auto}" 2>/dev/null |
-      while IFS=: read -r used signal sec ssid; do
-        [[ -n $ssid ]] || continue
-        ssid=$(sed 's/\\\(.\)/\1/g' <<<"$ssid")
-        [[ $used == '*' ]] && u=1 || u=0
-        [[ -n $sec ]] && s=1 || s=0
-        grep -Fxq -- "$ssid" <<<"$k" && n=1 || n=0
-        printf '%s|%s|%s|%s|%s\n' "$u" "$signal" "$s" "$n" "$ssid"
-      done | sort -t'|' -k1,1nr -k2,2nr | awk '{ s = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|[^|]*\|/, "", s) } !seen[s]++' ;;
+    # Single awk pass: strongest entry per SSID as "USED|SIGNAL|LOCKED|KNOWN|SSID"
+    awk '
+      function unesc(s,    out, i, c) {
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < length(s)) { i++; c = substr(s, i, 1) }
+          out = out c
+        }
+        return out
+      }
+      NR == FNR {
+        if (/^802-11-wireless:/) known[unesc(substr($0, 17))] = 1
+        next
+      }
+      {
+        s = $0; n = 0; cur = ""
+        for (i = 1; i <= length(s); i++) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < length(s)) { i++; cur = cur substr(s, i, 1) }
+          else if (c == ":" && n < 3) { f[++n] = cur; cur = "" }
+          else cur = cur c
+        }
+        f[4] = cur
+        if (f[4] == "") next
+        u = (f[1] == "*") ? 1 : 0
+        sec = (f[3] != "") ? 1 : 0
+        kn = (f[4] in known) ? 1 : 0
+        printf "%d|%s|%d|%d|%s\n", u, f[2], sec, kn, f[4]
+      }
+    ' <(nmcli -t -f TYPE,NAME con show 2>/dev/null) \
+      <(nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list --rescan "${2:-auto}" 2>/dev/null) |
+      sort -t'|' -k1,1nr -k2,2nr | awk '{ s = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|[^|]*\|/, "", s) } !seen[s]++' ;;
   connect)
     IFS= read -r pw || true
+    target=${2:-}
+    [[ -n $target ]] || { echo "could not connect"; exit 2; }
     if [[ -z $pw ]]; then
-      if known | grep -Fxq -- "$2"; then out=$(nmcli -w 25 con up id "$2" 2>&1); rc=$?
-      else out=$(nmcli -w 25 dev wifi connect "$2" 2>&1 </dev/null); rc=$?; fi
+      uuid=$(find_uuid "$target")
+      if [[ -n $uuid ]]; then
+        out=$(nmcli -w 25 con up uuid "$uuid" 2>&1); rc=$?
+      else
+        bssid=$(find_bssid "$target")
+        if [[ -n $bssid ]]; then out=$(nmcli -w 25 dev wifi connect "$bssid" 2>&1 </dev/null); rc=$?
+        elif [[ $target != -* ]]; then out=$(nmcli -w 25 dev wifi connect "$target" 2>&1 </dev/null); rc=$?
+        else out="network not found"; rc=1; fi
+      fi
     else
       # The password goes in on stdin, never in the process list.
-      out=$(printf '%s\n' "$pw" | nmcli --ask -w 25 dev wifi connect "$2" 2>&1); rc=$?
+      bssid=$(find_bssid "$target")
+      if [[ -n $bssid ]]; then out=$(printf '%s\n' "$pw" | nmcli --ask -w 25 dev wifi connect "$bssid" 2>&1); rc=$?
+      elif [[ $target != -* ]]; then out=$(printf '%s\n' "$pw" | nmcli --ask -w 25 dev wifi connect "$target" 2>&1); rc=$?
+      else out="network not found"; rc=1; fi
     fi
     if ((rc == 0)); then echo connected
     elif grep -qiE 'secret|password|wireless-security' <<<"$out"; then echo "wrong password"
     else echo "could not connect"; fi
     exit "$rc" ;;
-  forget) nmcli con delete id "$2" ;;
+  forget)
+    uuid=$(find_uuid "${2:-}")
+    [[ -n $uuid ]] && nmcli con delete uuid "$uuid" || exit 1 ;;
   *) echo "usage: nexus-wifi list|connect SSID|forget SSID" >&2; exit 2 ;;
 esac

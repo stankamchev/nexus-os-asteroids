@@ -49,25 +49,42 @@ def digits(number):
     return re.sub(r"\D", "", number)
 
 
+_contact_cache = {"dir": "", "mtime": 0.0, "map": {}}
+
+
 def contact_name(number, folder=None):
     """The name of the contact with this number, comparing the last 9 digits."""
     want = digits(number)[-9:]
     if len(want) < 6:
         return ""
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    for path in glob.glob(os.path.join(folder or os.path.join(base, "contacts"), "**", "*.vcf"), recursive=True):
+    root = folder or os.path.join(base, "contacts")
+    paths = glob.glob(os.path.join(root, "**", "*.vcf"), recursive=True)
+    mtime = 0.0
+    for p in paths:
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = re.sub(r"\r?\n[ \t]", "", f.read())
+            mtime = max(mtime, os.stat(p).st_mtime)
         except OSError:
-            continue
-        for card in text.split("BEGIN:VCARD")[1:]:
-            tels = re.findall(r"^(?:[\w-]+\.)?TEL[^:\n]*:(?:tel:)?(.+)$", card, re.M | re.I)
-            if any(digits(t)[-9:] == want for t in tels):
+            pass
+    if _contact_cache["dir"] != root or _contact_cache["mtime"] != mtime or len(paths) == 0 and _contact_cache["map"]:
+        book = {}
+        for path in paths:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = re.sub(r"\r?\n[ \t]", "", f.read())
+            except OSError:
+                continue
+            for card in text.split("BEGIN:VCARD")[1:]:
                 name = re.search(r"^(?:[\w-]+\.)?FN[^:\n]*:(.+)$", card, re.M | re.I)
-                if name:
-                    return re.sub(r"\\([,;\\])", r"\1", name.group(1)).strip()
-    return ""
+                if not name:
+                    continue
+                clean = re.sub(r"\\([,;\\])", r"\1", name.group(1)).strip()
+                for t in re.findall(r"^(?:[\w-]+\.)?TEL[^:\n]*:(?:tel:)?(.+)$", card, re.M | re.I):
+                    key = digits(t)[-9:]
+                    if len(key) >= 6 and key not in book:
+                        book[key] = clean
+        _contact_cache.update(dir=root, mtime=mtime, map=book)
+    return _contact_cache["map"].get(want, "")
 
 
 def ask(bus, name, path, iface, method, sig="", args=(), reply=None, what=""):
@@ -80,7 +97,7 @@ class Ringer:
     """Ringtone and vibration, until stopped."""
 
     def __init__(self):
-        self.on, self.sound, self.buzz = False, None, None
+        self.on, self.sound, self.buzz, self.timer = False, None, None, 0
 
     def start(self):
         if not self.on:
@@ -91,24 +108,37 @@ class Ringer:
     def _play(self):
         if self.on and (self.sound is None or self.sound.poll() is not None):
             self.sound = self._run(["pw-play", "--media-role", "Notification", RINGTONE])
-        if self.on:
-            GLib.timeout_add(700, self._again)
+        if self.on and not self.timer:
+            self.timer = GLib.timeout_add(700, self._again)
 
     def _again(self):
+        self.timer = 0
         self._play()
         return False
 
     def stop(self):
         self.on = False
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
         for p in (self.sound, self.buzz):
-            if p and p.poll() is None:
-                p.terminate()
+            if p:
+                if p.poll() is None:
+                    p.terminate()
+                try:
+                    p.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
         self.sound = self.buzz = None
 
     @staticmethod
-    def _run(cmd):
+    def _run(cmd, reap=False):
         try:
-            return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if reap:
+                GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, lambda _pid, _st: p.poll())
+            return p
         except OSError:
             return None
 
@@ -158,7 +188,7 @@ class Calls:
         c = self.calls.pop(id_, None)
         if c:
             if c["incoming"] and not c["since"] and not c["declined"] and not self.agent:
-                Ringer._run(["notify-send", "-a", "Phone", "Missed call", c["name"] or c["number"] or "Unknown number"])
+                Ringer._run(["notify-send", "-a", "Phone", "Missed call", c["name"] or c["number"] or "Unknown number"], reap=True)
             self.changed()
 
     def drop_all(self, prefix):

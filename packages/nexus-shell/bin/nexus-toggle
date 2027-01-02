@@ -37,7 +37,7 @@ case $name in
       was=$(cat "$state/airplane" 2>/dev/null); save airplane off
       nmcli radio wwan on
       [[ $was == *wifi* ]] && nmcli radio wifi on
-      [[ $was == *bluetooth* ]] && { want=on; bt; }
+      if [[ $was == *bluetooth* ]]; then want=on; bt; fi
     fi ;;
   hotspot)
     # Wi-Fi goes back to off afterwards if it was off before.

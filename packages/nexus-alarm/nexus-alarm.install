@@ -1,0 +1,8 @@
+# A new version must not wait for the next restart, and no restart may be needed for the first alarm.
+post_install() {
+  [ -d /run/systemd/system ] || return 0
+  systemctl daemon-reload
+  systemctl start nexus-alarm.socket
+  systemctl --no-block restart nexus-alarm.service
+}
+post_upgrade() { post_install; }

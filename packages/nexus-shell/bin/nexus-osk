@@ -17,7 +17,8 @@ case ${1:-run} in
   toggle) if [[ $(osk get-property Visible) == "b true" ]]; then v=false; else v=true; fi; osk call SetVisible b "$v" ;;
   next)
     cur=$(gsettings get org.gnome.desktop.input-sources sources)
-    new=$(python3 -c 'import ast,sys; s=ast.literal_eval(sys.argv[1]); print(s[1:]+s[:1])' "$cur") || exit 1
+    new=$(python3 -c 'import ast,re,sys; s=ast.literal_eval(re.sub(r"^@\S+\s+", "", sys.argv[1].strip())); print(s[1:]+s[:1])' "$cur") || exit 1
+    [[ $new == "[]" ]] && exit 0
     gsettings set org.gnome.desktop.input-sources sources "$new"
     nexus-ipc toast "KEYS // $(sed -n "s/^\[('xkb', '\([^']*\)').*/\1/p" <<<"$new" | tr a-z A-Z)" ;;
   paste)

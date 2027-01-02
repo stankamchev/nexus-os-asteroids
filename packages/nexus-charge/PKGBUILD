@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-charge
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Smart charging for Nexus-OS: stops at 80%, full in time for the alarm"
+arch=(any)
+license=(MIT)
+depends=('python>=3.13' systemd)
+optdepends=('nexus-alarm: full in time for the next alarm')
+options=(!strip !debug)
+install=nexus-charge.install
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-charge" units="$pkgdir/usr/lib/systemd/system"
+  install -d "$lib/nexuscharge"
+  install -m644 nexuscharge/*.py "$lib/nexuscharge/"
+  install -m644 bin/nexus-charged "$lib/nexus-charged"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/nexuscharge"
+  install -Dm755 bin/nexus-charge "$pkgdir/usr/bin/nexus-charge"
+  install -Dm644 -t "$units" systemd/nexus-charge.service systemd/nexus-charge.socket
+  install -d "$units/multi-user.target.wants" "$units/sockets.target.wants"
+  ln -s ../nexus-charge.service "$units/multi-user.target.wants/"
+  ln -s ../nexus-charge.socket "$units/sockets.target.wants/"
+  install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" udev/80-nexus-charge.rules
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

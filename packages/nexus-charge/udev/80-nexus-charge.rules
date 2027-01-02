@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Smart charging runs only while a cable or a charging pad gives power. systemd acts when a device becomes ready,
+# so a charger is ready as long as it is online.
+ACTION!="remove", SUBSYSTEM=="power_supply", ATTR{type}!="Battery", TEST=="online", TAG+="systemd", ENV{SYSTEMD_READY}="0"
+ACTION!="remove", SUBSYSTEM=="power_supply", ATTR{type}!="Battery", ATTR{online}=="1", ENV{SYSTEMD_READY}="1", ENV{SYSTEMD_WANTS}+="nexus-charge.service"

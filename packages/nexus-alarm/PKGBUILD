@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+pkgname=nexus-alarm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Alarms, timers and reminders for Nexus-OS that wake the phone from its sleep"
+arch=(any)
+license=(MIT)
+depends=('python>=3.13' systemd libpulse pipewire-audio pipewire-pulse alsa-utils sound-theme-freedesktop libnotify)
+optdepends=('feedbackd: vibrate as well')
+options=(!strip !debug)
+install=nexus-alarm.install
+
+check() { bash "$startdir/test/all"; }
+
+package() {
+  cd "$startdir"
+  local lib="$pkgdir/usr/lib/nexus-alarm" units="$pkgdir/usr/lib/systemd"
+  install -d "$lib/nexusalarm" "$pkgdir/usr/share/nexus-alarm" "$units"/system/{sockets,multi-user}.target.wants "$units/user/graphical-session.target.wants"
+  install -m644 nexusalarm/*.py "$lib/nexusalarm/"
+  install -m644 bin/nexus-alarmd "$lib/nexus-alarmd"
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/nexusalarm"
+  python3 assets/make-sound "$pkgdir/usr/share/nexus-alarm/alarm.raw"
+  install -Dm755 bin/nexus-alarm "$pkgdir/usr/bin/nexus-alarm"
+  install -m644 systemd/nexus-alarm.{socket,service} "$units/system/"
+  install -m644 systemd/nexus-alarm-missed.service "$units/user/"
+  ln -s ../nexus-alarm.socket "$units/system/sockets.target.wants/"
+  ln -s ../nexus-alarm.service "$units/system/multi-user.target.wants/"
+  ln -s ../nexus-alarm-missed.service "$units/user/graphical-session.target.wants/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 pkgname=nexus-shell
-pkgver=0.8.1
+pkgver=0.9.0
 pkgrel=1
 pkgdesc="Nexus-OS phone session: Hyprland config, Quickshell interface, lock, keys and sleep"
 arch=(any)
@@ -11,7 +11,10 @@ depends=(nexus-device-asteroids hyprland quickshell uwsm sddm squeekboard foot b
          pipewire-audio sound-theme-freedesktop libnotify iio-sensor-proxy
          wtype wf-recorder hyprsunset power-profiles-daemon python)
 optdepends=("feedbackd: vibrate and sound for calls and notifications"
-            "mise: install and update the coding agents")
+            "mise: install and update the coding agents"
+            "nexus-do: simple orders on the agent screen without an AI agent"
+            "nexus-alarm: alarm clock, timers and reminders"
+            "nexus-charge: charging limit and smart charging")
 makedepends=(python-dbus python-gobject dbus)
 checkdepends=(lua)
 options=(!strip !debug)

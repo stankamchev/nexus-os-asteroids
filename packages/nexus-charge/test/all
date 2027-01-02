@@ -1,0 +1,6 @@
+#!/bin/bash
+# Everything that can be checked without the phone.
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+pytest -q -p no:cacheprovider test

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Alarm clock
+# Also started at every start of the phone, to set the wake-up timer. It ends by itself when no alarm is set.
+Requires=nexus-alarm.socket
+After=nexus-alarm.socket dbus.socket nexus-asteroids-rtc-restore.service
+# It never gives up.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/lib/nexus-alarm/nexus-alarmd
+Restart=on-failure
+RestartSec=2
+OOMScoreAdjust=-900
+RuntimeDirectory=nexus-alarm
+# next.json stays readable while the service is not running.
+RuntimeDirectoryPreserve=yes
+StateDirectory=nexus-alarm
+Environment=NEXUS_ALARM_UID=1000
+# WAKE_ALARM wakes the phone. The others look into the user's session, start the sound there and end it again.
+# ProtectClock= must stay out: it takes WAKE_ALARM away.
+CapabilityBoundingSet=CAP_WAKE_ALARM CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

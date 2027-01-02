@@ -5,12 +5,16 @@ Item {
   id: root
   property bool wave: false
   property bool live: false
+  property real level: -1 // how loud it is, 0 to 1; -1: nothing is measured, the trace moves by itself
+  property real loud: 0
+  onLiveChanged: { loud = 0; trace.requestPaint() }
   property real phase: 0
   Canvas {
     anchors.fill: parent
     onPaint: {
       const c = getContext("2d"), r = width / 2 - 2, big = width > 200
-      c.reset(); c.translate(width / 2, height / 2)
+      c.reset(); if (r <= 0) return
+      c.translate(width / 2, height / 2)
       const arc = (q, w, a) => { c.globalAlpha = a; c.lineWidth = w; c.beginPath(); c.arc(0, 0, q, 0, 2 * Math.PI); c.stroke() }
       c.fillStyle = "#99161718"; c.beginPath(); c.arc(0, 0, r * 0.88, 0, 2 * Math.PI); c.fill()
       c.strokeStyle = Theme.amber
@@ -31,15 +35,15 @@ Item {
     id: trace
     anchors.fill: parent; visible: root.wave
     onPaint: {
-      const c = getContext("2d"), r = width / 2 * 0.56
+      const c = getContext("2d"), r = width / 2 * 0.56, high = root.live && root.level >= 0 ? 0.03 + 0.3 * root.loud : 0.17
       c.reset(); c.translate(width / 2, height / 2); c.strokeStyle = "#F2B560"; c.lineWidth = 1.6; c.beginPath()
       for (let i = 0; i <= 540; i++) {
         const a = i / 540 * 2 * Math.PI, e = Math.pow(Math.abs(Math.sin(a * 6 + root.phase)), 4)
-        const q = r * (1 + (0.02 + 0.17 * e) * Math.sin(i * 2.1 + root.phase * 5))
+        const q = r * (1 + (0.02 + high * e) * Math.sin(i * 2.1 + root.phase * 5))
         i ? c.lineTo(Math.cos(a) * q, Math.sin(a) * q) : c.moveTo(q, 0)
       }
       c.stroke()
     }
   }
-  Timer { interval: 60; repeat: true; running: root.wave && root.live && root.visible; onTriggered: { root.phase += 0.12; trace.requestPaint() } }
+  Timer { interval: 60; repeat: true; running: root.wave && root.live && root.visible; onTriggered: { root.phase += 0.12; root.loud = Math.max(root.level, root.loud * 0.7); trace.requestPaint() } }
 }

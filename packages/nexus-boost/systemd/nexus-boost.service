@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Speed floor for the screen, ceiling for background work
+Wants=session.slice background.slice
+After=session.slice background.slice
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/nexus/nexus-boost session
+Slice=background.slice

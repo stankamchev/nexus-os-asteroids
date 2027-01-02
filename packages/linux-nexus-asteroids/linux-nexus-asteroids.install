@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# pacman removes the old version's files. But until the next kernel is in boot_b, the phone runs the old one and
+# starts it again: without its drivers there would be no modem, no Wi-Fi and no sound. So they are kept.
+_modules=/usr/lib/modules
+
+pre_upgrade() {
+  rm -rf "$_modules/.keep"
+  [ ! -e "$_modules/$(uname -r)/modules.order" ] || cp -al "$_modules/$(uname -r)" "$_modules/.keep"
+}
+
+post_upgrade() {
+  [ -d "$_modules/.keep" ] || return 0
+  if [ -e "$_modules/$(uname -r)/modules.order" ]; then rm -rf "$_modules/.keep"; return; fi
+  rm -rf "$_modules/$(uname -r)"
+  mv "$_modules/.keep" "$_modules/$(uname -r)"
+  echo "The drivers of the running kernel $(uname -r) stay installed."
+}

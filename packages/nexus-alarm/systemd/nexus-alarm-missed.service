@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Show which alarms were missed
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nexus-alarm missed
+
+[Install]
+WantedBy=graphical-session.target

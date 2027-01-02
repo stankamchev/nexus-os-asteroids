@@ -90,6 +90,6 @@ Item {
         }
       }
     }
-    Prompt { width: parent.width; button: true; backTop: root.screenY; onOpened: root.openAgent(); onVoice: { root.openAgent(); if (Sys.agent !== "") Sys.toggleVoice() } onTerminal: Sys.ask("") }
+    Prompt { width: parent.width; button: true; backTop: root.screenY; onOpened: root.openAgent(); onVoice: { root.openAgent(); if (Sys.agent !== "" || Sys.canDo) Sys.toggleVoice() } onTerminal: Sys.ask("") }
   }
 }

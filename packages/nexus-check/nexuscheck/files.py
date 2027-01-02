@@ -51,7 +51,7 @@ def by_tool(*cmd):
 def qml(path, text, root):
     _, out = tool("qmllint", "--json", "-", path)
     try:
-        found = json.loads(out[out.index("{"):])["files"][0]["warnings"]
+        found = json.JSONDecoder().raw_decode(out, out.index("{"))[0]["files"][0]["warnings"]
     except (ValueError, LookupError):
         return ["qmllint could not read it"]
     return [f"line {w.get('line')}: {w['message']}" for w in found if w["id"] == "syntax"][:1]
@@ -201,6 +201,9 @@ def one(path, before=None, root="/", repair=True):
             add("the phone needs this file, and it is gone")
         return out
     if stat.S_ISLNK(s.st_mode):
+        if repair and re.search(r"^/etc/(sudoers\.d|pam\.d|polkit-1/rules\.d|systemd/sleep\.conf\.d|ssh)/", path):
+            add("a symlink is not allowed in a security-critical folder")
+            return out
         if not os.path.exists(real) and not os.readlink(real).startswith("/") and root == "/":
             add("it points to something that is not there")
         return out

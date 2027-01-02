@@ -1,0 +1,62 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Runs the agent, alarm and charging screens without a display, with stand-ins for
+# nexus-do, nexus-alarm, nexus-charge, nexus-agent and voxtype, and presses their buttons.
+# SHOTS=FOLDER keeps the pictures.
+set -eu
+cd "$(dirname "$0")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+mkdir -p "$t"/{bin,run/voxtype,sys,shots}; chmod 700 "$t/run"; SHOTS=${SHOTS:-$t/shots}; mkdir -p "$SHOTS"
+cp -r "${NEXUS_TEST_SHELL:-shell}" "$t/shell"; cp test/screens.qml "$t/shell/shell.qml"
+# No sound server here: the microphone is a stand-in too.
+printf 'import QtQuick\nItem { readonly property real level: 0.6 }\n' > "$t/shell/MicLevel.qml"
+echo '[]' > "$t/alarms"; : > "$t/calls"; echo idle > "$t/run/voxtype/state"
+fake() { { echo '#!/bin/bash'; echo "t=$t"; echo "{ printf '%s' $1; printf ' <%s>' \"\$@\"; echo; } >> \$t/calls"; cat; } > "$t/bin/$1"; chmod +x "$t/bin/$1"; }
+fake nexus-state <<'X'
+echo "can=$(cat $t/can 2>/dev/null)"; echo mic=on; echo temp=34000; echo failed=0
+X
+fake nexus-agent <<'X'
+[ "$1" != --which ] || echo claude
+X
+fake nexus-calls <<'X'
+exec sleep 60
+X
+fake nexus-do <<'X'
+case $1 in
+  "turn on bluetooth") sleep 0.4; echo '{"kind":"done","say":"Bluetooth is on."}' ;;
+  "restart the phone") echo '{"kind":"ask","say":"Restart the phone? Everything that is open closes.","token":"tok-1"}' ;;
+  --approve) echo "{\"kind\":\"done\",\"say\":\"Carried out $2.\"}" ;;
+  "used my battery") echo '{"kind":"done","say":"Since 08:10 the battery went from 97% to 62%. The screen used the most, then Brave, then the mobile network. <b>Nothing</b> ran away in the background, and the phone slept for 3 hours and 12 minutes of that time."}' ;;
+  "bad") echo '{"kind":"error","say":"There is no Wi-Fi network called Atlantis."}' ;;
+  "broken") echo 'Traceback'; exit 1 ;;
+  "silent") exit 0 ;;
+  "slow") exec sleep 30 ;;
+  *) printf '{"kind":"agent","say":"","text":"%s"}\n' "$1" ;;
+esac
+X
+fake nexus-alarm <<'X'
+case $1 in
+  list) cat $t/alarms ;;
+  add) [ "$2" != 03:33 ] || { echo "no more alarms fit" >&2; exit 1; } ;;
+  remove) jq "map(select(.id != $2))" $t/alarms > $t/a && mv $t/a $t/alarms ;;
+  on|off) jq "map(if .id == $2 then .on = $([ $1 = on ] && echo true || echo false) else . end)" $t/alarms > $t/a && mv $t/a $t/alarms ;;
+  stop|snooze) [ -e $t/deaf ] || rm -f $t/sys/nexus-alarm/ringing.json ;;
+esac
+X
+fake nexus-charge <<'X'
+f=$t/sys/nexus-charge/state.json
+case $1 in limit) q=".limit=$2" ;; auto) q=".auto=$([ $2 = on ] && echo true || echo false)" ;; now) if [ "${2:-}" = off ]; then q='.why="limit"|.goal=80'; else q='.why="now"|.goal=100|.text="Charges to 100% this once."'; fi ;; esac
+jq -c "$q" $f > $f.new && mv $f.new $f
+X
+# Stops like voxtype: words are written down for a while, and only then is it idle.
+fake voxtype <<'X'
+s=$t/run/voxtype/state
+if [ "$(cat $s)" = recording ]; then echo transcribing > $s; sleep 0.8; echo idle > $s; else echo recording > $s; fi
+X
+unset NEXUS_TEST NEXUS_WALLPAPER
+env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE T="$t" SHOTS="$SHOTS" PATH="$t/bin:/usr/bin" HOME="$t" XDG_STATE_HOME="$t/state" XDG_CONFIG_HOME="$t/config" XDG_RUNTIME_DIR="$t/run" \
+  NEXUS_RUN="$t/sys" NEXUS_SHARE="$PWD/assets" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+  dbus-run-session --config-file=test/bus.conf -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS exec timeout 55 qs -p "$T/shell/shell.qml"' >"$t/log" 2>&1 || true
+bad='TypeError|ReferenceError|Unable to assign|Binding loop|is not a function|Error:|FAILED'
+if ! grep -q "SCREENS DONE" "$t/log" || grep -qE "$bad" "$t/log"; then tail -40 "$t/log"; echo "--- calls"; cat "$t/calls"; echo "FAIL: screens"; exit 1; fi
+echo "screens: $(grep -c 'STEP' "$t/log") steps passed"

@@ -1,0 +1,33 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""nexus-charge status [--json] | limit 80..100 (steps of 5) | auto on|off | now | now off"""
+import json
+import os
+import socket
+import sys
+
+RUN = os.environ.get("NEXUS_CHARGE_RUN", "/run/nexus-charge")
+args = sys.argv[1:]
+if args in (["status"], ["status", "--json"]):
+    try:
+        with open(RUN + "/state.json") as f:
+            line = f.read().strip()
+    except OSError:
+        sys.exit("No state yet: is nexus-charge.service installed and was it started once?")
+    print(line if args[1:] else json.loads(line)["text"])
+elif args and args[0] in ("limit", "auto", "now"):
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(10)
+            s.connect(RUN + "/sock")
+            s.sendall(" ".join(args).encode("ascii", "replace")[:60])
+            s.shutdown(socket.SHUT_WR)
+            kind, _, text = s.makefile().readline().strip().partition(" ")
+    except OSError as e:
+        sys.exit(f"The charging service does not answer: {e.strerror or e}")
+    if kind != "ok":
+        sys.exit(text or "The charging service gave no answer.")
+    print(text)
+else:
+    print(__doc__, file=sys.stderr)
+    sys.exit(2)

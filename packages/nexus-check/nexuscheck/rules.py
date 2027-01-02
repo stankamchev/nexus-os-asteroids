@@ -28,6 +28,7 @@ NEW = [
     (re.compile(r"/sudoers(\.d/|$)"), r"NOPASSWD|!authenticate", "lets programs become administrator without your password"),
     (re.compile(r"/pacman(\.conf$|\.d/)"), r"SigLevel\s*=.*\b(Never|TrustAll|Optional)\b", "accepts packages without a valid signature"),
     (re.compile(r"/pam\.d/"), r"(?m)^\s*-?(auth|account)\s+sufficient\s+pam_permit", "lets anybody in without a PIN or password"),
+    (re.compile(r"/polkit-1/rules\.d/"), r"polkit\.Result\.YES", "grants administrator rights without your password"),
 ]
 GPU = 1050000000
 
@@ -56,7 +57,7 @@ def settings(path, text, before=""):
         if (not where or where.search(path)) and re.search(rx, now):
             out.append(why)
     for m in re.finditer(r"max_freq[^\d\n]{1,12}(\d+)", now):
-        if "gpu" in now and int(m[1]) > GPU:
+        if "gpu" in now.lower() and int(m[1]) > GPU:
             out.append("raises the graphics limit above 1050 MHz")
     for where, rx, why in NEW:
         if where.search(path) and len(re.findall(rx, now)) > len(re.findall(rx, old)):

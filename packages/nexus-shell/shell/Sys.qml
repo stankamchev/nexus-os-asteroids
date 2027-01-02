@@ -19,6 +19,11 @@ Singleton {
   readonly property bool data: sw.data === "on"
   readonly property bool stayAwake: sw.awake === "on"
   readonly property int timeout: parseInt(sw.timeout) || 60
+  // Programs that may be installed
+  function can(what) { return (" " + (sw.can || "") + " ").includes(" " + what + " ") }
+  readonly property bool canDo: can("do")
+  readonly property bool canAlarm: can("alarm")
+  readonly property bool canCharge: can("charge")
   property string wifiName: ""
   property string carrier: ""
   property string tech: ""
@@ -33,6 +38,7 @@ Singleton {
   signal needAgent()
   property bool listening: false
   property string voice: ""
+  readonly property bool voiceBusy: listening || /transcri|process|output|typing/i.test(voice) // words may still come
   readonly property var bat: UPower.displayDevice
   readonly property int battery: bat && bat.ready ? Math.round(bat.percentage * 100) : 0
   readonly property bool charging: bat && bat.ready && (bat.state === UPowerDeviceState.Charging || bat.state === UPowerDeviceState.FullyCharged)
@@ -53,9 +59,21 @@ Singleton {
   readonly property var live: own()
   onLiveChanged: { const now = Object.assign({}, live); for (const k in now) if (waiting[k]) now[k] = waiting[k].want; sw = Object.assign({}, sw, now) }
   function setVolume(v) { if (sink && sink.audio) sink.audio.volume = v }
+  property int _wantBright: -1
+  property int _sentBright: -1
+  Timer {
+    id: brightTimer; interval: 40
+    onTriggered: {
+      if (root._wantBright >= 0 && root._wantBright !== root._sentBright && !root.demo) {
+        root._sentBright = root._wantBright
+        Quickshell.execDetached(["brightnessctl", "-q", "-c", "backlight", "set", root._sentBright + "%"])
+      }
+    }
+  }
   function setBrightness(v) {
     brightness = v
-    if (!demo) Quickshell.execDetached(["brightnessctl", "-q", "-c", "backlight", "set", Math.max(1, Math.round(v * 100)) + "%"])
+    const pct = Math.max(1, Math.round(v * 100))
+    if (pct !== _wantBright) { _wantBright = pct; if (!brightTimer.running) brightTimer.start() }
   }
   function run(cmd) { if (!demo) Quickshell.execDetached(cmd); refreshSoon.restart() }
   function flip(name) {
@@ -147,7 +165,7 @@ Singleton {
   }
 
   // Things that rarely change
-  Timer { interval: 3600000; running: true; repeat: true; triggeredOnStart: true; onTriggered: slow.running = true }
+  Timer { interval: 3600000; running: root.screenOn; repeat: true; triggeredOnStart: true; onTriggered: slow.running = true }
   // The voice program keeps its state in a file.
   FileView {
     id: voiceFile
@@ -157,7 +175,7 @@ Singleton {
     onLoaded: { root.voice = text().trim(); root.listening = /record|listen/i.test(root.voice) }
     onLoadFailed: { root.voice = ""; root.listening = false }
   }
-  Timer { interval: 1000; running: root.screenOn && (root.listening || voiceSoon.running); repeat: true; onTriggered: voiceFile.reload() }
+  Timer { interval: 1000; running: root.screenOn && (root.voiceBusy || voiceSoon.running); repeat: true; onTriggered: voiceFile.reload() }
   Timer { id: voiceSoon; interval: 5000 }
   Process {
     id: slow

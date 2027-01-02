@@ -4,11 +4,13 @@
 # The shell runs this often, so files are read without starting a program, and one
 # question each to NetworkManager and ModemManager answers everything about them.
 # Sound, microphone, Bluetooth, power saver and voice are read by the shell itself (Sys.qml).
+# "can" lists the programs that may be missing.
 state=${XDG_STATE_HOME:-$HOME/.local/state}/nexus
 get() { v=; [ -r "$1" ] && read -r v < "$1" 2>/dev/null; :; }
 # A setting is on when its file exists and does not say "off".
 flag() { if [ -e "$state/$1" ]; then get "$state/$1"; [ "$v" = off ] && echo off || echo on; else echo off; fi; }
 all() { timeout 3 busctl call "$1" "$2" org.freedesktop.DBus.ObjectManager GetManagedObjects --json=short 2>/dev/null; }
+can=; for c in do alarm charge; do command -v "nexus-$c" >/dev/null && can="$can $c"; done; echo "can=$can"
 { all org.freedesktop.NetworkManager /org/freedesktop; all org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1; } | jq -rs '
   def on: if . then "on" else "off" end;
   (map(.data[0]) | add // {}) as $o

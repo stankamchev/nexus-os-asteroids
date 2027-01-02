@@ -56,15 +56,15 @@ def session_user():
         if len(fields) < 3 or fields[2] == "root":
             continue
         props = subprocess.run(
-            ["loginctl", "show-session", fields[0], "-p", "Type", "-p", "Active"],
+            ["loginctl", "show-session", fields[0], "-p", "Type", "-p", "Active", "-p", "LockedHint"],
             capture_output=True, text=True).stdout
-        if "Type=wayland" in props and "Active=yes" in props:
+        if "Type=wayland" in props and "Active=yes" in props and "LockedHint=no" in props:
             return fields[2]
     return None
 
 
 def open_uri(uri):
-    if not (uri.startswith("https://") or uri.startswith("http://")):
+    if not (uri.startswith("https://") or uri.startswith("http://")) or any(ord(c) < 32 or ord(c) == 127 for c in uri):
         log(f"ignoring a non-web URI ({uri.split(':', 1)[0]})")
         return
     now = time.monotonic()
@@ -73,11 +73,11 @@ def open_uri(uri):
     last.update(uri=uri, time=now)
     user = session_user()
     if not user:
-        log("no active graphical session; not opening")
+        log("no active unlocked graphical session; not opening")
         return
     log(f"opening a tag's link for {user}")
     subprocess.run(["systemd-run", "--quiet", "--collect", f"--machine={user}@.host",
-                    "--user", "xdg-open", uri], check=False)
+                    "--user", "xdg-open", "--", uri], check=False)
 
 
 def on_interfaces_added(_conn, _sender, _path, _iface, _signal, params, _data):

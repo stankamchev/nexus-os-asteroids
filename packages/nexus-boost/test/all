@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Against a made-up cgroup tree; needs no phone and no special kernel.
+set -euo pipefail; cd "$(dirname "$0")/.."; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail() { echo "FAIL $*" >&2; exit 1; }
+me=$(id -u); m=user.slice/user-$me.slice/user@$me.service
+groups="user.slice user.slice/user-$me.slice user.slice/user-$me.slice/session-9.scope $m $m/session.slice $m/session.slice/own.service $m/app.slice $m/background.slice system.slice"
+for g in $groups; do mkdir -p "$t/new/$g" "$t/old/$g"; echo 0.00 > "$t/new/$g/cpu.uclamp.min"; echo max > "$t/new/$g/cpu.uclamp.max"; done
+mkdir "$t/new/$m/session.slice/shared.service"   # a unit without settings of its own
+run() { NEXUS_CGROUP=$t/$1 ./nexus-boost "${@:2}" > "$t/out" 2>&1 || fail "$* ended with $?"; [ ! -s "$t/out" ] || fail "$* printed: $(cat "$t/out")"; }
+is() { [ "$(cat "$t/new/$1")" = "$2" ] || fail "$1 is $(cat "$t/new/$1"), not $2"; }
+
+run new allow "$me"; is "$m/session.slice/cpu.uclamp.min" 0.00
+run new session
+for g in user.slice "user.slice/user-$me.slice" "$m" "$m/session.slice" "$m/session.slice/own.service"; do is "$g/cpu.uclamp.min" 20; is "$g/cpu.uclamp.max" max; done
+for g in "user.slice/user-$me.slice/session-9.scope" "$m/app.slice" system.slice "$m/background.slice"; do is "$g/cpu.uclamp.min" 0.00; done
+is "$m/background.slice/cpu.uclamp.max" 50; is "$m/app.slice/cpu.uclamp.max" max
+[ -z "$(ls -A "$t/new/$m/session.slice/shared.service")" ] || fail "made a file of its own"
+
+# An old kernel: no such files, and no cgroups at all.
+run old allow "$me"; run old session; [ -z "$(find "$t/old" -type f)" ] || fail "made files on an old kernel"
+run none allow "$me"; run none session
+for bad in "" "allow" "allow ../1" "allow 1/.." "other"; do ! NEXUS_CGROUP=$t/new ./nexus-boost $bad 2>/dev/null || fail "accepted '$bad'"; done
+
+grep -qx -- '-kernel.sched_util_clamp_min_rt_default = 0' 91-nexus-boost.conf || fail "sysctl"
+grep -qx 'ExecStartPost=-+/usr/lib/nexus/nexus-boost allow %i' systemd/60-nexus-boost.conf || fail "login"
+# The unit is right, apart from the program not being installed here.
+cp systemd/nexus-boost.service "$t/"; sed -i "s|/usr/lib/nexus/nexus-boost|$PWD/nexus-boost|" "$t/nexus-boost.service"
+if command -v systemd-analyze >/dev/null && [ -d "${XDG_RUNTIME_DIR:-/none}" ]; then
+  systemd-analyze verify --user --man=no "$t/nexus-boost.service" 2>&1 | grep nexus-boost && fail "unit"
+fi
+bash -n PKGBUILD
+echo "nexus-boost tests passed"

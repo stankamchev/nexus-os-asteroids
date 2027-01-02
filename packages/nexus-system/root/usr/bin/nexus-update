@@ -27,14 +27,14 @@ pending() { pacman -Qu 2>/dev/null | grep -v '\[ignored\]'; }
 
 # Runs inside the copy, after the update.
 checks() {
-  local bad=0 u f m p; fail() { say "FAIL  $*"; bad=1; }; ok() { say "ok    $*"; }
-  u=$(awk -F: '$3 == 1000 { print $1 }' /etc/passwd)
+  local bad=0 u h f m p; fail() { say "FAIL  $*"; bad=1; }; ok() { say "ok    $*"; }
+  read -r u h < <(awk -F: '$3 == 1000 { print $1, $6; exit }' /etc/passwd)
   pacman -Dk >/dev/null 2>&1 && ok "package database" || fail "package database"
   m=; for f in /usr/bin/{Hyprland,quickshell,sddm,squeekboard,foot,brave,ModemManager,mmcli,NetworkManager,imsd,rmtfs,tqftpserv,waydroid,wireplumber,pipewire,neard,iio-sensor-proxy,sudo,sshd,bash} /usr/lib/iio-sensor-proxy /usr/lib/systemd/systemd /usr/lib/libcamera*.so.*.* /usr/lib/gstreamer-1.0/libgstlibcamera.so /usr/lib/xdg-desktop-portal-hyprland; do
     [[ -e $f ]] && file -Lb "$f" | grep -q ELF && ldd "$f" 2>/dev/null | grep -q 'not found' && m+=" ${f##*/}"; done
   [[ -z $m ]] && ok "programs find their libraries" || fail "missing libraries:$m"
   mkdir -p -m 700 /run/user/1000; chown "$u" /run/user/1000
-  f=$(runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/1000 HOME="/home/$u" Hyprland --verify-config --config /usr/share/nexus/hypr/hyprland.lua 2>&1 | tail -5)
+  f=$(runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/1000 HOME="${h:-/home/$u}" Hyprland --verify-config --config /usr/share/nexus/hypr/hyprland.lua 2>&1 | tail -5)
   grep -qi 'config ok' <<<"$f" && ok "screen settings" || fail "screen settings: $f"
   f=$(quickshell --version 2>&1); grep -q 'built against' <<<"$f" && fail "Quickshell needs a rebuild for this Qt" || ok "shell: ${f%% (*}"
   visudo -cq && ok "sudo" || fail "sudo"
@@ -65,9 +65,14 @@ update_args=(-Su --noconfirm --needed)
 case ${1:-} in
   checks) checks ;;
   attempt) shift; attempt "$@" ;;
-  check) pacman -Sy >/dev/null || die "could not reach the package servers"; pending || say "Everything is up to date." ;;
+  check)
+    db=$(mktemp -d /tmp/nexus-checkdb.XXXXXX)
+    trap 'rm -rf "$db"' EXIT
+    ln -s /var/lib/pacman/local "$db/local"
+    pacman --dbpath "$db" -Sy >/dev/null || die "could not reach the package servers"
+    pacman --dbpath "$db" -Qu 2>/dev/null | grep -v '\[ignored\]' || say "Everything is up to date." ;;
   try)
-    ready; pacman -Sy >/dev/null || die "could not reach the package servers"
+    alone; ready; pacman -Sy >/dev/null || die "could not reach the package servers"
     pending >/dev/null || { say "Everything is up to date."; exit 0; }
     say "Downloading"; pacman -Suw --noconfirm >/dev/null || die "download failed"
     say "Trying it on a copy"; attempt pacman "${update_args[@]}" ;;
@@ -75,15 +80,23 @@ case ${1:-} in
     "$0" try || die "the update did not pass, so nothing was changed. Details: $lib/try.log"
     pending || exit 0
     read -rp "Passed. Install it now? [y/N] " a; [[ $a == [yY]* ]] || exit 0
-    alone
-    pacman -Q > "$last"; pacman "${update_args[@]}" 9>&- && say "Done. Restart the phone when it suits you." ;;
+    alone; ready
+    pacman -Q > "$last.new" && mv -f "$last.new" "$last"
+    pacman "${update_args[@]}" 9>&- && say "Done. Restart the phone when it suits you." ;;
   undo)
     [[ -s $last ]] || die "there is no update to undo"
     alone
+    mapfile -t added < <(comm -13 <(awk '{print $1}' "$last" | sort) <(pacman -Qq | sort))
     mapfile -t old < <(comm -23 <(sort "$last") <(pacman -Q | sort) | while read -r n v; do ls "$cache/$n-$v"-*.pkg.tar.* "$repo/$n-$v"-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -1 | grep . || say "missing: $n $v" >&2; done)
-    (( ${#old[@]} )) || die "nothing to put back"
-    attempt pacman -U --noconfirm "${old[@]}" 9>&- || die "going back did not pass, so nothing was changed"
-    pacman -U "${old[@]}" 9>&- ;;
+    (( ${#old[@]} + ${#added[@]} )) || die "nothing to put back"
+    if (( ${#added[@]} )); then
+      attempt pacman -R --noconfirm "${added[@]}" 9>&- || die "removing new packages did not pass, so nothing was changed"
+    fi
+    if (( ${#old[@]} )); then
+      attempt pacman -U --noconfirm "${old[@]}" 9>&- || die "going back did not pass, so nothing was changed"
+    fi
+    (( ${#added[@]} )) && pacman -R --noconfirm "${added[@]}" 9>&-
+    (( ${#old[@]} )) && pacman -U "${old[@]}" 9>&- ;;
   add) # Without the lock: it only fills the repository, and a repair that holds the lock may call it.
     shift; mkdir -p "$repo"; for f; do [[ -f $f ]] || die "no such file: $f"; done
     if command -v nexus-check >/dev/null; then nexus-check package "$@" || die "a package did not pass the checks, so nothing was added"; else say "not checked: nexus-check is not installed"; fi
