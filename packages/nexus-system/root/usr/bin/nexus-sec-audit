@@ -1,0 +1,585 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""nexus-sec-audit: a small security check of the phone. It reads, and changes nothing.
+
+nexus-sec-audit.timer starts it once a day while the phone charges. Reports are in
+/var/log/nexus-sec-audit (latest.txt, latest.json, seven dated ones). They hold no
+addresses, network names, user names or window titles. A notification comes only
+for a warning that was not there before.
+
+The first run remembers which programs run as another user (SUID) and how a few
+critical files look, in /var/lib/nexus-sec-audit/baseline.json. A later difference
+stays a warning until that file is deleted, which accepts everything as it is now.
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+CVE_URL = "https://security.archlinux.org/json"
+CVE_MAX = 5 << 20
+CVE_SECONDS = 60  # for the whole download; one silent moment may last 10 s
+KEEP = 7
+LEVELS = ("crit", "high", "warn", "info")
+CRITICAL = ("sudo", "openssh", "polkit", "systemd", "pam", "hyprland", "quickshell", "bubblewrap", "xdg-dbus-proxy")
+STANDARD_REPOS = ("core", "extra", "community", "alarm", "aur", "multilib")
+NV = ("modemst1", "modemst2", "fsg", "fsc")
+LC_ALL = {"LC_ALL": "C"}
+
+
+def run(*cmd, timeout=30, env=None):
+    """(exit code, output, errors). Raises OSError or SubprocessError."""
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                       timeout=timeout, env={**os.environ, **LC_ALL, **(env or {})})
+    return r.returncode, r.stdout, r.stderr
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def clean(text):
+    """A name from outside, safe to show: no markup, no control characters."""
+    return re.sub(r"[^\w.:+@ -]", "", str(text))[:60] or "unknown"
+
+
+class Audit:
+    def __init__(self, root="/", user=None):
+        self.root = root.rstrip("/")
+        self.findings = []
+        self.baseline = {}
+        self._packages = None
+        self.user, self.uid, self.home = self.seat(user)
+
+    def path(self, p):
+        return self.root + p
+
+    def seat(self, user):
+        """The phone's own user (id 1000): name, id, home."""
+        try:
+            accounts = [x.split(":") for x in read(self.path("/etc/passwd")).splitlines()]
+        except OSError:
+            accounts = []
+        for x in accounts:
+            if len(x) == 7 and (x[0] == user if user else x[2] == "1000"):
+                return x[0], x[2], x[5]
+        return user, "1000", f"/home/{user}" if user else None
+
+    def packages(self):
+        """Installed packages and versions. No answer is an error, never "nothing installed"."""
+        if self._packages is None:
+            code, out, _ = run("pacman", "-Q")
+            found = dict(x.split()[:2] for x in out.splitlines() if len(x.split()) >= 2)
+            if code or not found:
+                raise RuntimeError("pacman did not answer")
+            self._packages = found
+        return self._packages
+
+    def find(self, check, severity, key, title, detail=""):
+        self.findings.append({"id": f"{check}:{key}", "severity": severity, "check": check, "title": title, "detail": detail})
+
+
+# Every check returns {"status": ..., more}. A status that starts with one of these
+# says that the check did not get to an answer.
+UNANSWERED = ("skipped", "error", "fetch_error", "timeout")
+
+
+def pacman_lines(a, path, section=None, depth=0):
+    """(file, line number, section, key, value) of pacman.conf, with its includes in place."""
+    for n, line in enumerate(read(a.path(path)).splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            yield path, n, section, None, None
+            continue
+        key, _, value = (x.strip() for x in line.partition("="))
+        yield path, n, section, key, value
+        if key == "Include" and depth < 5:
+            for p in sorted(glob.glob(a.path(value))):
+                for found in pacman_lines(a, p[len(a.root):], section, depth + 1):
+                    section = found[2]
+                    yield found
+
+
+def pacman_hygiene(a):
+    me, conf, mirrors = "pacman_hygiene", "/etc/pacman.conf", "/etc/pacman.d/mirrorlist"
+    repos, weak, plain = [], {}, {}
+    lines = list(pacman_lines(a, conf))
+    if os.path.exists(a.path(mirrors)) and not any(x[0] == mirrors for x in lines):
+        lines += pacman_lines(a, mirrors)
+    for path, n, section, key, value in lines:
+        if key is None:
+            if section != "options" and section not in repos:
+                repos.append(section)
+        elif key == "SigLevel" and section != "nexus":
+            bad = [t for t in value.split("#")[0].split() if t == "Optional" or re.search("Never|TrustAll|PackageOptional", t)]
+            if bad:
+                weak.setdefault(section, []).extend(bad)
+        elif key == "Server" and value.lower().startswith("http://"):
+            plain.setdefault(path, set()).add(n)
+    standard = [r for r in repos if r in STANDARD_REPOS]
+    if "nexus" not in repos:
+        a.find(me, "warn", "nexus-missing", "The phone's own package source is missing", f"{conf} has no [nexus], so Arch's versions replace ours.")
+    elif standard and repos.index("nexus") > repos.index(standard[0]):
+        a.find(me, "warn", "nexus-order", "The phone's own package source is not first", f"[{clean(standard[0])}] stands before [nexus] in {conf}, so Arch's versions replace ours.")
+    for section, bad in weak.items():
+        name = clean(section)
+        a.find(me, "warn", f"siglevel:{name}", f"Packages from {name} are not checked strictly", f"SigLevel in [{name}] has {' '.join(map(clean, dict.fromkeys(bad)))}.")
+    for path, numbers in plain.items():
+        a.find(me, "warn", f"http:{path}", "A package server is used without encryption", f"{path}: http:// in line {', '.join(map(str, sorted(numbers)))}.")
+    foreign = [x.split()[0] for x in run("pacman", "-Qm")[1].splitlines() if x.strip()]
+    if foreign:
+        a.find(me, "info", "foreign", f"{len(foreign)} packages do not come from a package source", " ".join(foreign))
+    return {"status": "ok", "foreign": len(foreign)}
+
+
+def package_integrity(a):
+    me = "package_integrity"
+    names = sorted(p for p in a.packages() if p.startswith("nexus-") or p in CRITICAL)
+    if not names:
+        return {"status": "ok", "packages": 0}
+    code, out, err = run("pacman", "-Qkk", *names, timeout=300)
+    bad, unreadable = {}, 0
+    for line in (out + err).splitlines():
+        if m := re.fullmatch(r"(\S+): no mtree file", line.strip()):
+            a.find(me, "warn", f"{m[1]}:unknown", f"{m[1]} cannot be checked", "Its list of files is missing from the package database.")
+        m = re.fullmatch(r"(warning|backup file): (\S+): (/.+) \(([^()]+)\)", line.strip())
+        if not m or not re.match(r"/usr/|/etc/sudoers\.d(/|$)", m[3]) or m[4] == "Modification time mismatch":
+            continue
+        if os.geteuid() and re.match("failed to calculate|Permission denied", m[4]):
+            unreadable += 1  # only the administrator can look into these
+            continue
+        bad.setdefault((m[2], m[3]), (m[1], []))[1].append(m[4])
+    if code and not out.strip() and not bad:
+        raise RuntimeError("pacman did not answer")
+    for (package, path), (kind, why) in bad.items():
+        # A backup file is a setting that somebody may have changed on purpose.
+        a.find(me, "warn" if kind == "backup file" else "high", f"{package}:{path}", f"A file of {package} was changed", f"{path}: {', '.join(dict.fromkeys(why))}.")
+    return {"status": "ok", "packages": len(names), "unreadable": unreadable}
+
+
+def listening_sockets(a):
+    me = "listening_sockets"
+    code, out, _ = run("ss", "-tulnpH")
+    if code:
+        raise RuntimeError("ss did not answer")
+    wide, single = {}, set()
+    for line in out.splitlines():
+        x = line.split(None, 6)
+        if len(x) < 5:
+            continue
+        address, _, port = x[4].rpartition(":")
+        address, _, link = address.replace("[", "").replace("]", "").partition("%")
+        if port == "22" and (address == "172.16.42.1" or link == "usb0"):
+            continue  # the rescue line over the USB cable
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            ip = None  # "*"
+        if ip and ip.is_loopback:
+            continue
+        m = re.search(r'\(\("([^"]+)"', x[6] if len(x) > 6 else "")
+        entry = (x[0], port, clean(m[1]) if m else "unknown")
+        if ip and not ip.is_unspecified:
+            single.add(entry)
+        else:
+            # Ports that change with every start must not look like something new each day.
+            number = int(port) if port.isdigit() else 0
+            wide.setdefault((x[0], "any" if number >= 32768 else port, entry[2]), set()).add(port)
+    for (proto, key, name), ports in sorted(wide.items()):
+        a.find(me, "warn", f"{proto}:{key}:{name}", f"{name} can be reached from the network ({proto} {', '.join(sorted(ports)[:5])})", "It listens on every network the phone is in.")
+    if single:
+        # Never with the address: it would tell where the phone is.
+        a.find(me, "info", "one-address", f"{len(single)} programs listen on one network only", ", ".join(f"{n} ({p} {q})" for p, q, n in sorted(single)))
+    return {"status": "ok", "open": len(wide)}
+
+
+def suid_sgid(a):
+    me, found = "suid_sgid", []
+    folders = ["/usr/bin"]
+    sbin, here = os.path.realpath(a.path("/usr/sbin")), os.path.realpath(a.root or "/")
+    if sbin != os.path.realpath(a.path("/usr/bin")) and os.path.commonpath([sbin, here]) == here:
+        folders.append("/usr/sbin")
+    for folder in folders:
+        for d, _, names in os.walk(a.path(folder)):
+            for n in names:
+                try:
+                    mode = os.lstat(f"{d}/{n}").st_mode
+                except OSError:
+                    continue
+                if stat.S_ISREG(mode) and mode & (stat.S_ISUID | stat.S_ISGID):
+                    found.append(f"{d}/{n}"[len(a.root):])
+    found.sort()
+    a.packages()  # a broken package database would make every file look foreign
+    unowned = []
+    if found and run("pacman", "-Qqo", *found)[0]:  # it says no for all if one has no owner
+        unowned = [p for p in found if run("pacman", "-Qqo", p)[0]]
+    known = a.baseline.setdefault("suid", found)
+    for p in found:
+        if p in unowned:
+            a.find(me, "high", f"unowned:{p}", "A program with special rights belongs to no package", f"{p} runs with the rights of its owner or group.")
+        elif p not in known:
+            a.find(me, "warn", f"new:{p}", "A program got special rights", f"{p} did not run with the rights of its owner or group before.")
+    return {"status": "ok", "files": len(found)}
+
+
+def fingerprint(path):
+    """SHA-256 of a normal file, None if there is none. Never waits on a pipe or reads a disk."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return "not a file"
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return "not a file"
+            return hashlib.sha256(f.read(4 << 20)).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def phone_invariants(a):
+    me = "phone_invariants"
+    out = {"status": "ok", "modem_storage": "not_present", "faillock": "not_present", "waydroid": "not_present", "unreadable": 0}
+
+    for p in NV:
+        link = a.path(f"/dev/disk/by-partlabel/{p}")
+        if not os.path.lexists(link):
+            continue
+        out["modem_storage"] = "checked"
+        try:
+            ro = read(a.path(f"/sys/class/block/{os.path.basename(os.path.realpath(link))}/ro")).strip()
+        except OSError:
+            a.find(me, "warn", f"nv-unknown:{p}", f"The write protection of {p} could not be read", "It is a modem storage partition.")
+            continue
+        if ro != "1":
+            a.find(me, "crit", f"nv-writable:{p}", f"The modem storage {p} is not write protected", "Something could damage the modem's calibration. Nothing should write to it.")
+
+    try:
+        mode = stat.S_IMODE(os.lstat(a.path("/var/lib/faillock")).st_mode)
+        out["faillock"] = f"{mode:04o}"
+        if mode != 0o1777:
+            a.find(me, "warn", "faillock", "The lock screen cannot count wrong PINs", f"/var/lib/faillock has the mode {mode:04o} and needs 1777.")
+    except FileNotFoundError:
+        pass
+
+    # Its place in nexus-waydroid, and the name it has in the notes
+    harden = next((p for p in map(a.path, ("/usr/lib/nexus/waydroid/harden", "/usr/bin/nexus-waydroid-harden")) if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+    if harden and not os.path.exists(a.path("/var/lib/waydroid/lxc/waydroid/config")):
+        out["waydroid"] = "not_set_up"  # without a container there is nothing to protect
+    elif harden:
+        code = run(harden, "verify", a.root or "/")[0]
+        out["waydroid"] = "failed" if code else "ok"
+        if code:
+            a.find(me, "warn", "waydroid", "Android apps are not fully locked in", "The Waydroid protection check failed (harden verify).")
+
+    files = {"/etc/sudoers.d/20-nexus": "/etc/sudoers.d/20-nexus", "/root/.ssh/authorized_keys": "/root/.ssh/authorized_keys"}
+    if a.home:
+        files.update({f"~/{p}": f"{a.home}/{p}" for p in (".ssh/authorized_keys", ".config/nexus/hypr.lua")})
+    known = a.baseline.setdefault("files", {})
+    for name, path in files.items():
+        try:
+            now = fingerprint(a.path(path))
+        except OSError:
+            out["unreadable"] += 1
+            continue
+        if name not in known:
+            known[name] = now  # also None: a key file that appears later is news
+        elif known[name] != now:
+            what = "removed" if now is None else "created" if known[name] is None else "changed"
+            a.find(me, "warn", f"file:{name}:{(now or 'gone')[:8]}", f"A critical file was {what}", f"{name} is not as it was at the first check.")
+    return out
+
+
+def xwayland(a):
+    me, env = "xwayland", {}
+    if not (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("XDG_RUNTIME_DIR")):
+        base = a.path(f"/run/user/{a.uid}")
+        try:
+            socket = max(glob.glob(f"{base}/hypr/*/.socket.sock"), key=os.path.getmtime)
+        except (ValueError, OSError):
+            return {"status": "skipped_no_session"}
+        env = {"XDG_RUNTIME_DIR": base, "HYPRLAND_INSTANCE_SIGNATURE": os.path.basename(os.path.dirname(socket))}
+    try:
+        code, out, _ = run("hyprctl", "clients", "-j", timeout=5, env=env)
+        clients = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {"status": "skipped_no_session"}
+    if code or not isinstance(clients, list):
+        return {"status": "skipped_no_session"}
+    # Only the program's name: titles are private.
+    old = sorted({clean(c.get("class")) for c in clients if isinstance(c, dict) and c.get("xwayland") is True})
+    if old:
+        a.find(me, "info", "clients", f"{len(old)} apps use the old screen system", f"{', '.join(old[:10])}. Apps in XWayland can see each other's keys.")
+    return {"status": "ok", "apps": len(old)}
+
+
+def journal_verify(a):
+    me = "journal_verify"
+    for _ in range(2):  # a journal that is being written may fail once
+        code, out, err = run("journalctl", "--verify", "--quiet", timeout=300)
+        lines = (out + err).splitlines()
+        # Names ending in ~ were put aside by journald itself after a hard power-off.
+        failed = [x for x in lines if re.search(r"FAIL:|corruption detected", x) and not re.search(r"\.journal~(?![\w.])", x)]
+        if not code or not failed:
+            break
+    if code and failed:
+        a.find(me, "warn", "corrupt", "The system log is damaged", "journalctl --verify found a file that was damaged or changed.")
+        return {"status": "corrupt"}
+    if code and not any("journal~" in x for x in lines):
+        raise RuntimeError("journalctl did not answer")
+    if glob.glob(a.path("/var/log/journal/*/fss")):
+        return {"status": "ok"}
+    a.find(me, "info", "unsealed", "The system log is not sealed", "It is whole, but nobody could prove that an intruder did not change it.")
+    return {"status": "unsealed"}
+
+
+def on_free_wifi():
+    """True only on Wi-Fi that is not known to be metered."""
+    code, out, _ = run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CON-UUID", "device", timeout=10)
+    for line in out.splitlines() if not code else []:
+        x = line.rsplit(":", 3)
+        if len(x) != 4 or x[1:3] != ["wifi", "connected"]:
+            continue
+        code, out, _ = run("nmcli", "-g", "connection.metered", "connection", "show", x[3], timeout=10)
+        if code or out.strip().lower() in ("yes", "1", "3"):
+            continue
+        # NetworkManager's own guess, for the hotspot of another phone
+        if not run("nmcli", "-g", "GENERAL.METERED", "device", "show", x[0], timeout=10)[1].startswith("yes"):
+            return True
+    return False
+
+
+def fetch(url):
+    import urllib.request
+
+    class Redirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if req.full_url.startswith("https://") and not newurl.startswith("https://"):
+                raise ValueError("sent to a page without encryption")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    data, end = b"", time.monotonic() + CVE_SECONDS
+    request = urllib.request.Request(url, headers={"User-Agent": "security-check"})
+    with urllib.request.build_opener(Redirect).open(request, timeout=10) as r:
+        while block := r.read(65536):
+            data += block
+            if len(data) > CVE_MAX or time.monotonic() > end:
+                raise ValueError("too large or too slow")
+    found = json.loads(data)
+    if not isinstance(found, list):
+        raise ValueError("not a list")
+    return found
+
+
+def online_cve(a, offline=False):
+    me = "online_cve"
+    if offline:
+        return {"status": "skipped_offline"}
+    try:
+        free = on_free_wifi()
+    except (OSError, subprocess.SubprocessError):
+        free = False
+    if not free:
+        return {"status": "skipped_network"}
+    packages = a.packages()
+    url = os.environ.get("NEXUS_AUDIT_CVE_URL", CVE_URL)
+    try:
+        issues = fetch(url)
+    except Exception:  # whatever the network does, the other checks count
+        return {"status": "fetch_error"}
+    hits = 0
+    for x in issues:
+        if not isinstance(x, dict) or x.get("status") != "Vulnerable" or x.get("severity") not in ("High", "Critical"):
+            continue
+        fixed, names = x.get("fixed"), x.get("packages")
+        names = [p for p in names if isinstance(p, str) and p in packages] if isinstance(names, list) else []
+        if fixed is not None:
+            if not isinstance(fixed, str) or not re.fullmatch(r"\w[\w.:+~-]*", fixed):
+                fixed = None  # not a version: better one warning too many
+            else:
+                names = [p for p in names if int(run("vercmp", packages[p], fixed)[1]) < 0]
+        if not names:
+            continue
+        hits += 1
+        issues_named = [i for i in x.get("issues") or [] if isinstance(i, str) and re.fullmatch(r"CVE-\d+-\d+", i)]
+        a.find(me, "high" if x["severity"] == "Critical" else "warn", clean(x.get("name")), f"Known weakness in {', '.join(names)}",
+               f"{x['severity']}: {' '.join(issues_named[:5]) or clean(x.get('name'))}. " + (f"Repaired in {fixed}. " if fixed else "No repair yet. ")
+               + "Arch Linux ARM can be some days behind. Nothing was updated.")
+    return {"status": "ok", "matches": hits}
+
+
+CHECKS = (pacman_hygiene, package_integrity, listening_sockets, suid_sgid, phone_invariants, xwayland, journal_verify, online_cve)
+
+
+def charging(folder):
+    for d in glob.glob(f"{folder}/*"):
+        try:
+            # 2 is a charger with variable voltage
+            if read(f"{d}/online").strip() in ("1", "2") and not (os.path.exists(f"{d}/type") and read(f"{d}/type").strip() == "Battery"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def recent(path, seconds):
+    """A time in the future (the clock was wrong) does not count."""
+    try:
+        return 0 <= time.time() - float(read(path)) < seconds
+    except (OSError, ValueError):
+        return False
+
+
+def write(folder, name, text):
+    os.makedirs(folder, mode=0o750, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=folder)
+    try:
+        with open(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fchmod(f.fileno(), 0o640)
+            os.fsync(f.fileno())
+        os.replace(tmp, f"{folder}/{name}")
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def load(path, kind):
+    """None if the file is not there. ValueError if it is damaged."""
+    try:
+        value = json.loads(read(path))
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, kind):
+        raise ValueError("damaged")
+    return value
+
+
+def dump(value):
+    return json.dumps(value, indent=1, ensure_ascii=False) + "\n"
+
+
+def notify(user, findings):
+    """True when the owner's session showed it."""
+    if not user or not findings:
+        return False
+    one = len(findings) == 1
+    body = "\n".join(f["title"] for f in findings[:3]) + (f"\nand {len(findings) - 3} more" if len(findings) > 3 else "")
+    urgency = "critical" if findings[0]["severity"] == "crit" else "normal"
+    try:
+        return run("systemd-run", "--quiet", "--wait", "--collect", "--expand-environment=no", f"--machine={user}@.host", "--user", "--",
+                   "notify-send", "-a", "Security check", "-i", "security-medium", "-u", urgency, "--",
+                   "One new security warning" if one else f"{len(findings)} new security warnings", body, timeout=20)[0] == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def plain(report):
+    s = report["summary"]
+    warnings = s["crit"] + s["high"] + s["warn"]
+    out = [f"Security check, {report['timestamp']}", f"{warnings or 'No'} warning{'' if warnings == 1 else 's'}, {s['info']} note{'' if s['info'] == 1 else 's'}.", ""]
+    out += [f"[{f['severity']}] {f['title']}. {f['detail']}".rstrip() for f in report["findings"]]
+    missing = [f"{name} ({c['status']})" for name, c in report["checks"].items() if c["status"].startswith(UNANSWERED)]
+    if missing:
+        out += ["", "Not checked: " + ", ".join(missing)]
+    return "\n".join(out) + "\n"
+
+
+def save(o, report, baseline, warned):
+    text = dump(report)
+    write(o.log_dir, "latest.json", text)
+    write(o.log_dir, "latest.txt", plain(report))
+    write(o.log_dir, f"audit-{datetime.date.today()}.json", text)
+    dated = sorted(n for n in os.listdir(o.log_dir) if re.fullmatch(r"audit-\d{4}-\d\d-\d\d\.json", n))
+    for n in dated[:-KEEP]:
+        os.unlink(f"{o.log_dir}/{n}")
+    if baseline is not None:
+        write(o.state_dir, "baseline.json", dump(baseline))
+    write(o.state_dir, "last-warnings.json", dump(warned))
+    write(o.state_dir, "last-run.ts", f"{int(time.time())}\n")
+
+
+def main():
+    env = os.environ.get
+    p = argparse.ArgumentParser(description="Security check of the phone. It reads, and changes nothing.")
+    p.add_argument("--if-charging", action="store_true", help="do nothing on battery")
+    p.add_argument("--max-age", type=int, default=0, metavar="SECONDS", help="do nothing if the last check is younger")
+    p.add_argument("--now", action="store_true", help="ignore --if-charging and --max-age")
+    p.add_argument("--offline", action="store_true", help="do not ask the internet for known weaknesses")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.add_argument("--no-notify", action="store_true", help="no notification")
+    p.add_argument("--no-save", action="store_true", help="write no files")
+    p.add_argument("--state-dir", default=env("NEXUS_AUDIT_STATE", "/var/lib/nexus-sec-audit"))
+    p.add_argument("--log-dir", default=env("NEXUS_AUDIT_LOG", "/var/log/nexus-sec-audit"))
+    p.add_argument("--root", default=env("NEXUS_AUDIT_ROOT", "/"))
+    o = p.parse_args()
+
+    a = Audit(o.root, env("NEXUS_AUDIT_USER"))
+    if not o.now:
+        if o.if_charging and not charging(env("NEXUS_SYS_POWER") or a.path("/sys/class/power_supply")):
+            return 0
+        if recent(f"{o.state_dir}/last-run.ts", o.max_age):
+            return 0
+
+    keep_baseline = True
+    try:
+        a.baseline = load(f"{o.state_dir}/baseline.json", dict) or {}
+        if not isinstance(a.baseline.get("suid", []), list) or not isinstance(a.baseline.get("files", {}), dict):
+            raise ValueError("damaged")
+    except ValueError:
+        a.baseline = {}
+        a.find("phone_invariants", "warn", "baseline", "The security check lost its memory", "baseline.json was damaged, so changes since the first check are unknown. It was written anew.")
+    except OSError:
+        keep_baseline = False  # not readable for this user
+
+    checks = {}
+    for check in CHECKS:
+        try:
+            checks[check.__name__] = check(a, o.offline) if check is online_cve else check(a)
+        except subprocess.TimeoutExpired:
+            checks[check.__name__] = {"status": "timeout"}
+        except Exception as e:  # one broken check must not hide the others
+            checks[check.__name__] = {"status": "error", "error": type(e).__name__}
+    a.findings.sort(key=lambda f: LEVELS.index(f["severity"]))
+    report = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "summary": {level: sum(f["severity"] == level for f in a.findings) for level in LEVELS},
+        "checks": checks, "findings": a.findings,
+    }
+
+    try:
+        before = load(f"{o.state_dir}/last-warnings.json", list) or []
+    except (OSError, ValueError):
+        before = []
+    warnings = [f for f in a.findings if f["severity"] != "info"]
+    new = [f for f in warnings if f["id"] not in before]
+    shown = not o.no_notify and notify(a.user, new)
+    # A warning counts as told only when it was shown. One whose check could not run
+    # today (no Wi-Fi) stays told, or it would be news again tomorrow.
+    warned = [f["id"] for f in warnings if shown or f["id"] in before]
+    warned += [i for i in before if isinstance(i, str) and i not in warned and checks.get(i.split(":")[0], {}).get("status", "").startswith(UNANSWERED)]
+
+    print(dump(report) if o.json else plain(report), end="")
+    if not o.no_save:
+        try:
+            save(o, report, a.baseline if keep_baseline else None, warned)
+        except OSError as e:
+            print(f"nexus-sec-audit: the report could not be saved: {e.strerror}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

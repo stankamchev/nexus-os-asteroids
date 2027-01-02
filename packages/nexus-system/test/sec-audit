@@ -1,0 +1,726 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Tests for nexus-sec-audit, its units and the PipeWire setting.
+
+Everything lies in a temporary folder: a made-up phone, and made-up programs that are
+the only ones in PATH. The real pacman, ss, nmcli, journalctl, systemd-run and the
+network are never used (only vercmp, which compares two words)."""
+import contextlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = f"{HERE}/root/usr/bin/nexus-sec-audit"
+UNITS = f"{HERE}/root/usr/lib/systemd/system"
+PULSE = f"{HERE}/root/usr/lib/pipewire/pipewire-pulse.conf.d/50-nexus-hardening.conf"
+
+FAKE = r'''#!/usr/bin/bash
+t=${0%/bin/*}; me=${0##*/}
+{ printf '%s\x1f' "$me" "$@"; printf '\x1e'; } >> "$t/calls"
+. "$t/replies"
+'''
+# pacman -Qqo: the owner of every file, an error for each that has none
+OWNERS = '''if [[ "$me $1" == "pacman -Qqo" ]]; then
+  code=0; for p in "${@:2}"; do if [[ " $unowned " == *" $p "* ]]; then code=1; echo "error: No package owns $p" >&2; else echo somepackage; fi; done; exit $code
+fi
+'''
+
+CONF = """[options]
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+[nexus]
+SigLevel = Optional TrustAll
+Server = file:///var/lib/nexus/repo
+[core]
+SigLevel = DatabaseOptional
+Include = /etc/pacman.d/mirrorlist
+[extra]
+Include = /etc/pacman.d/mirrorlist
+"""
+PACKAGES = "nexus-system 0.2.8-1\nnexus-shell 0.3-1\nsudo 1.9.17-1\nopenssl 3.0.0-1\nvim 9.1-1\n"
+CLEAN_QKK = "nexus-system: 40 total files, 0 altered files\nsudo: 243 total files, 0 altered files\n"
+WIFI = "wlan0:wifi:connected:11111111-2222-3333-4444-555555555555\n"
+
+
+def issue(**kw):
+    return {"name": "AVG-1", "packages": ["openssl"], "status": "Vulnerable", "severity": "High", "affected": "3.0.0-1",
+            "fixed": None, "issues": ["CVE-2026-1234"], "advisories": [], **kw}
+
+
+class Phone(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="nexus-sec-audit-test.")
+        self.addCleanup(shutil.rmtree, self.t)
+        self.say = {}
+        self.unowned = []
+        self.env = {}
+        os.mkdir(f"{self.t}/bin")
+        for n in ("pacman", "ss", "nmcli", "journalctl", "hyprctl", "systemd-run"):
+            self.program(f"{self.t}/bin/{n}", FAKE)
+        os.symlink("/usr/bin/vercmp", f"{self.t}/bin/vercmp")
+        self.file("/etc/passwd", "root:x:0:0::/root:/bin/bash\nsomeone:x:1000:1000::/home/someone:/bin/bash\n")
+        self.file("/etc/pacman.conf", CONF)
+        self.file("/etc/pacman.d/mirrorlist", "# Server = http://old.example/$arch\nServer = https://mirror.example/$arch/$repo\n")
+        self.file("/usr/bin/sudo", "x", 0o4755)
+        self.file("/usr/bin/ls", "x", 0o755)
+        os.symlink("bin", f"{self.t}/root/usr/sbin")
+        self.reply("pacman -Q", PACKAGES)
+        self.reply("pacman -Qm", "")
+        self.reply("pacman -Qkk", CLEAN_QKK)
+        self.reply("ss", "")
+        self.reply("journalctl", "")
+        self.reply("nmcli -t", WIFI)
+        self.reply("nmcli -g connection.metered", "unknown\n")
+        self.reply("nmcli -g GENERAL.METERED", "no (guessed)\n")
+        self.reply("systemd-run", "")
+        self.issues([])
+
+    # helpers
+    def program(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+
+    def file(self, path, text, mode=0o644):
+        p = f"{self.t}/root{path}"
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def reply(self, start, out="", code=0, err=""):
+        self.say[start] = (code, out, err)
+
+    def issues(self, value):
+        with open(f"{self.t}/cve.json", "w") as f:
+            f.write(value if isinstance(value, str) else json.dumps(value))
+
+    def start(self, *args, code=0):
+        q = shlex.quote
+        with open(f"{self.t}/replies", "w") as f:
+            f.write(f'unowned={q(" ".join(self.unowned))}\n{OWNERS}case "$me $*" in\n')
+            for k, (c, o, e) in sorted(self.say.items(), key=lambda x: -len(x[0])):  # the longest first: "-Q" is the start of "-Qm"
+                f.write(f"{q(k)}*) printf %s {q(o)}; printf %s {q(e)} >&2; exit {c};;\n")
+            f.write('esac\necho "no reply for $me $*" >&2; exit 99\n')
+        open(f"{self.t}/calls", "w").close()
+        env = {"PATH": f"{self.t}/bin", "NEXUS_AUDIT_ROOT": f"{self.t}/root", "NEXUS_AUDIT_STATE": f"{self.t}/state", "NEXUS_AUDIT_LOG": f"{self.t}/log",
+               "NEXUS_SYS_POWER": f"{self.t}/power", "NEXUS_AUDIT_CVE_URL": f"file://{self.t}/cve.json", **self.env}
+        r = subprocess.run(["/usr/bin/python3", "-I", TOOL, *args], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.out = r.stdout
+        with open(f"{self.t}/calls") as f:
+            self.calls = [x.split("\x1f")[:-1] for x in f.read().split("\x1e")[:-1]]
+        return r
+
+    def check(self, *args):
+        """Run it and give back {id: finding}."""
+        self.start("--json", *args)
+        self.report = json.loads(self.out)
+        return {f["id"]: f for f in self.report["findings"]}
+
+    def warnings(self, *args):
+        return {k: f["severity"] for k, f in self.check(*args).items() if f["severity"] != "info"}
+
+    def status(self, name):
+        return self.report["checks"][name]["status"]
+
+    def notes(self):
+        return [c for c in self.calls if c[0] == "systemd-run"]
+
+    def log(self, name):
+        with open(f"{self.t}/log/{name}") as f:
+            return f.read()
+
+    def state(self, name):
+        with open(f"{self.t}/state/{name}") as f:
+            return f.read()
+
+
+class Checks(Phone):
+    def test_healthy_phone(self):
+        self.assertEqual(self.warnings(), {})
+        self.assertEqual(set(self.report["checks"]), {"pacman_hygiene", "package_integrity", "listening_sockets", "suid_sgid", "phone_invariants", "xwayland", "journal_verify", "online_cve"})
+        self.assertEqual([n for n, c in self.report["checks"].items() if c["status"] not in ("ok", "unsealed")], ["xwayland"])
+        self.assertEqual(self.notes(), [])
+        for c in self.calls:  # it only ever asks
+            self.assertFalse(c[0] == "pacman" and not c[1].startswith("-Q"), c)
+            self.assertNotIn("-y", " ".join(c[1:2]))
+
+    # pacman
+    def test_signature_levels(self):
+        for bad in ("Never", "Optional TrustAll", "PackageOptional", "Required TrustAll", "Optional", "PackageTrustAll", "DatabaseNever"):
+            for section in ("options", "core"):
+                with self.subTest(bad=bad, section=section):
+                    old = "Required DatabaseOptional" if section == "options" else "= DatabaseOptional"
+                    self.file("/etc/pacman.conf", CONF.replace(old, bad if section == "options" else f"= {bad}", 1))
+                    self.assertEqual(self.warnings(), {f"pacman_hygiene:siglevel:{section}": "warn"})
+
+    def test_signature_levels_in_an_included_file(self):
+        self.file("/etc/pacman.d/more", "SigLevel = Never\n")
+        self.file("/etc/pacman.conf", CONF + "Include = /etc/pacman.d/more\n")
+        self.assertIn("pacman_hygiene:siglevel:extra", self.warnings())
+
+    def test_order_of_sources(self):
+        first, rest = CONF.split("[nexus]")
+        nexus, rest = rest.split("[core]")
+        for other in ("core", "extra", "alarm", "aur"):
+            self.file("/etc/pacman.conf", f"{first}[{other}]\n[nexus]{nexus}")
+            self.assertEqual(self.warnings(), {"pacman_hygiene:nexus-order": "warn"}, other)
+        self.file("/etc/pacman.conf", f"{first}[mine]\n[nexus]{nexus}[core]{rest}")
+        self.assertEqual(self.warnings(), {})
+        self.file("/etc/pacman.conf", f"{first}[core]{rest}")
+        self.assertEqual(self.warnings(), {"pacman_hygiene:nexus-missing": "warn"})
+        # as an included file, the way the phone may have it
+        self.file("/usr/share/nexus/pacman-repo.conf", f"[nexus]{nexus}")
+        self.file("/etc/pacman.conf", f"{first}Include = /usr/share/nexus/pacman-repo.conf\n[core]{rest}")
+        self.assertEqual(self.warnings(), {})
+
+    def test_mirrors_without_encryption(self):
+        self.file("/etc/pacman.d/mirrorlist", "#Server = http://a.example\nServer = https://b.example\nServer = file:///x\n  Server=http://c.example/$repo\n")
+        for conf in (CONF, CONF.replace("Include = /etc/pacman.d/mirrorlist", "")):
+            self.file("/etc/pacman.conf", conf)
+            f = self.check()["pacman_hygiene:http:/etc/pacman.d/mirrorlist"]
+            self.assertEqual(f["severity"], "warn")
+            self.assertIn("line 4.", f["detail"])
+
+    def test_foreign_packages_are_a_note(self):
+        self.reply("pacman -Qm", "yay 12-1\nmy-app 1-1\n")
+        f = self.check()["pacman_hygiene:foreign"]
+        self.assertEqual((f["severity"], f["detail"]), ("info", "yay my-app"))
+
+    # package files
+    def test_integrity_asks_for_the_right_packages(self):
+        self.check()
+        self.assertEqual([c for c in self.calls if c[:2] == ["pacman", "-Qkk"]], [["pacman", "-Qkk", "nexus-shell", "nexus-system", "sudo"]])
+
+    def test_integrity(self):
+        for why in ("Size mismatch", "SHA256 checksum mismatch", "MD5 checksum mismatch", "Symlink path mismatch", "No such file or directory", "File type mismatch",
+                    "Permissions mismatch", "UID mismatch", "GID mismatch"):
+            with self.subTest(why):
+                self.reply("pacman -Qkk", "sudo: 2 total files, 1 altered file\n", 1, f"warning: sudo: /usr/bin/sudo (Modification time mismatch)\nwarning: sudo: /usr/bin/sudo ({why})\n")
+                f = self.check()["package_integrity:sudo:/usr/bin/sudo"]
+                self.assertEqual((f["severity"], f["detail"]), ("high", f"/usr/bin/sudo: {why}."))
+
+    def test_integrity_ignores_harmless_changes(self):
+        self.reply("pacman -Qkk", "backup file: sudo: /etc/sudoers (SHA256 checksum mismatch)\nsudo: 2 total files, 1 altered file\n", 1,
+                   "warning: sudo: /usr/bin/sudo (Modification time mismatch)\nwarning: systemd: /var/log/journal (GID mismatch)\nwarning: pam: /etc/pam.d/x (Size mismatch)\n")
+        self.assertEqual(self.warnings(), {})
+        self.assertEqual(self.status("package_integrity"), "ok")
+
+    def test_integrity_of_sudo_rules(self):
+        self.reply("pacman -Qkk", "backup file: nexus-system: /etc/sudoers.d/20-nexus (Size mismatch)\nnexus-system: 2 total files, 1 altered file\n", 1,
+                   "warning: sudo: /etc/sudoers.d (Permissions mismatch)\n")
+        self.assertEqual(self.warnings(), {"package_integrity:nexus-system:/etc/sudoers.d/20-nexus": "warn", "package_integrity:sudo:/etc/sudoers.d": "high"})
+
+    def test_package_without_file_list(self):
+        self.reply("pacman -Qkk", "nexus-shell: no mtree file\nsudo: 2 total files, 0 altered files\n")
+        self.assertEqual(self.warnings(), {"package_integrity:nexus-shell:unknown": "warn"})
+
+    def test_broken_pacman_is_no_clean_report(self):
+        for key in ("pacman -Qkk", "pacman -Q"):
+            with self.subTest(key):
+                self.setUp()
+                self.reply(key, "", 1, "error: database\n")
+                self.assertEqual(self.warnings(), {})
+                self.assertEqual(self.status("package_integrity"), "error")
+                self.assertEqual(self.status("listening_sockets"), "ok")
+        self.assertEqual(self.status("suid_sgid"), "error")
+        self.start("--offline")
+        self.assertRegex(self.out, r"Not checked: .*package_integrity \(error\)")
+
+    # sockets
+    def test_sockets(self):
+        self.reply("ss", "".join(f"{x}\n" for x in (
+            'tcp LISTEN 0 128 127.0.0.1:631 0.0.0.0:* users:(("cupsd",pid=1,fd=3))',
+            'udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("resolved",pid=1,fd=3))',
+            'tcp LISTEN 0 128 [::1]:631 [::]:* users:(("cupsd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 [::ffff:127.0.0.1]:700 *:* users:(("java",pid=1,fd=3))',
+            'tcp LISTEN 0 128 172.16.42.1:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 0.0.0.0%usb0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 [::]%usb0:22 [::]:* users:(("sshd",pid=1,fd=3))')))
+        self.assertEqual(self.check().keys() - {"journal_verify:unsealed"}, set())
+        self.reply("ss", "".join(f"{x}\n" for x in (
+            'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 *:8080 *:* users:(("python3",pid=1,fd=3),("python3",pid=2,fd=3))',
+            'udp UNCONN 0 0 [::]:5353 [::]:*',
+            'udp UNCONN 0 0 0.0.0.0:45111 0.0.0.0:* users:(("brave",pid=1,fd=3))',
+            'udp UNCONN 0 0 0.0.0.0:45222 0.0.0.0:* users:(("brave",pid=1,fd=4))',
+            'udp UNCONN 0 0 192.168.77.5%wlan0:68 0.0.0.0:* users:(("NetworkManager",pid=1,fd=3))',
+            'udp UNCONN 0 0 [fe80::abcd:1]%wlan0:546 [::]:* users:(("NetworkManager",pid=1,fd=3))',
+            'tcp LISTEN 0 128 0.0.0.0%usb0:81 0.0.0.0:* users:(("nginx",pid=1,fd=3))',
+            'tcp LISTEN 0 128 172.16.42.1:80 0.0.0.0:* users:(("nginx",pid=1,fd=3))')))
+        found = self.check()
+        self.assertEqual({k: f["severity"] for k, f in found.items() if k.startswith("listening")}, {
+            "listening_sockets:tcp:22:sshd": "warn", "listening_sockets:tcp:8080:python3": "warn", "listening_sockets:udp:5353:unknown": "warn",
+            "listening_sockets:udp:any:brave": "warn", "listening_sockets:tcp:81:nginx": "warn", "listening_sockets:one-address": "info"})
+        self.assertEqual(found["listening_sockets:one-address"]["detail"], "nginx (tcp 80), NetworkManager (udp 546), NetworkManager (udp 68)")
+        self.assertIn("tcp 8080", found["listening_sockets:tcp:8080:python3"]["title"])
+        for text in (self.out, self.log("latest.txt"), self.log("latest.json")):
+            self.assertNotRegex(text, r"192\.168|172\.16|fe80|wlan0")
+
+    def test_process_names_cannot_carry_markup(self):
+        self.reply("ss", 'tcp LISTEN 0 1 *:99 *:* users:(("<b>x\x1b[1m",pid=1,fd=3))\n')
+        self.assertIn("listening_sockets:tcp:99:bx1m", self.warnings())
+
+    # special rights
+    def test_suid_without_owner(self):
+        for mode in (0o4755, 0o2755):
+            with self.subTest(oct(mode)):
+                self.file("/usr/bin/evil", "x", mode)
+                self.unowned = ["/usr/bin/evil"]
+                for _ in range(2):  # also when it was there from the start
+                    self.assertEqual(self.warnings(), {"suid_sgid:unowned:/usr/bin/evil": "high"})
+
+    def test_new_suid(self):
+        self.assertEqual(self.warnings(), {})
+        self.file("/usr/bin/ls", "x", 0o4755)
+        self.file("/usr/bin/vendor_perl/deep", "x", 0o2755)
+        for _ in range(2):
+            self.assertEqual(self.warnings(), {"suid_sgid:new:/usr/bin/ls": "warn", "suid_sgid:new:/usr/bin/vendor_perl/deep": "warn"})
+        os.unlink(f"{self.t}/state/baseline.json")  # accepted
+        self.assertEqual(self.warnings(), {})
+
+    def test_sbin(self):
+        self.check()
+        self.assertEqual(self.report["checks"]["suid_sgid"]["files"], 1)  # the symlink is not a second folder
+        os.unlink(f"{self.t}/root/usr/sbin")
+        self.file("/usr/sbin/old", "x", 0o4755)
+        self.assertEqual(self.warnings(), {"suid_sgid:new:/usr/sbin/old": "warn"})
+        os.symlink("sudo", f"{self.t}/root/usr/bin/link")
+        self.check()
+        self.assertEqual(self.report["checks"]["suid_sgid"]["files"], 2)
+
+    # the phone
+    def nv(self, name, ro):
+        d = f"{self.t}/root/dev/disk/by-partlabel"
+        os.makedirs(d, exist_ok=True)
+        os.symlink(f"../../sdx-{name}", f"{d}/{name}")
+        if ro is not None:
+            self.file(f"/sys/class/block/sdx-{name}/ro", f"{ro}\n")
+
+    def test_modem_storage(self):
+        self.check()
+        self.assertEqual(self.report["checks"]["phone_invariants"]["modem_storage"], "not_present")
+        for p in ("modemst1", "modemst2", "fsg", "fsc"):
+            self.nv(p, 1)
+        self.assertEqual(self.warnings(), {})
+        self.assertEqual(self.report["checks"]["phone_invariants"]["modem_storage"], "checked")
+        for p in ("modemst1", "modemst2", "fsg", "fsc"):
+            self.file(f"/sys/class/block/sdx-{p}/ro", "0\n")
+            self.assertEqual(self.warnings(), {f"phone_invariants:nv-writable:{p}": "crit"})
+            self.file(f"/sys/class/block/sdx-{p}/ro", "1\n")
+        os.unlink(f"{self.t}/root/sys/class/block/sdx-fsg/ro")
+        self.assertEqual(self.warnings(), {"phone_invariants:nv-unknown:fsg": "warn"})
+
+    def test_faillock(self):
+        d = f"{self.t}/root/var/lib/faillock"
+        os.makedirs(d)
+        os.chmod(d, 0o1777)
+        self.assertEqual(self.warnings(), {})
+        for mode in (0o755, 0o777):
+            os.chmod(d, mode)
+            self.assertEqual(self.warnings(), {"phone_invariants:faillock": "warn"})
+
+    def test_waydroid(self):
+        for place in ("/usr/lib/nexus/waydroid/harden", "/usr/bin/nexus-waydroid-harden"):
+            with self.subTest(place):
+                self.setUp()
+                path = f"{self.t}/root{place}"
+                self.program(path, f'#!/usr/bin/bash\necho "$*" > {self.t}/asked\nexit 1\n')
+                self.assertEqual(self.warnings(), {})
+                self.assertEqual(self.report["checks"]["phone_invariants"]["waydroid"], "not_set_up")
+                self.file("/var/lib/waydroid/lxc/waydroid/config", "")
+                self.assertEqual(self.warnings(), {"phone_invariants:waydroid": "warn"})
+                with open(f"{self.t}/asked") as f:
+                    self.assertEqual(f.read(), f"verify {self.t}/root\n")
+                self.program(path, "#!/usr/bin/bash\nexit 0\n")
+                self.assertEqual(self.warnings(), {})
+                self.assertEqual(self.report["checks"]["phone_invariants"]["waydroid"], "ok")
+
+    def test_critical_files(self):
+        names = {"/etc/sudoers.d/20-nexus": "/etc/sudoers.d/20-nexus", "/root/.ssh/authorized_keys": "/root/.ssh/authorized_keys",
+                 "~/.ssh/authorized_keys": "/home/someone/.ssh/authorized_keys", "~/.config/nexus/hypr.lua": "/home/someone/.config/nexus/hypr.lua"}
+        for name, path in names.items():
+            with self.subTest(name):
+                self.setUp()
+                self.file(path, "one")
+                self.assertEqual(self.warnings(), {})
+                self.assertEqual(self.warnings(), {})
+                self.file(path, "two")
+                second = self.warnings()
+                self.assertEqual([k.rsplit(":", 1)[0] for k in second], [f"phone_invariants:file:{name}"])
+                self.assertEqual(self.warnings(), second)  # stays until it is accepted
+                self.file(path, "three")
+                self.assertNotEqual(self.warnings(), second)  # another change is another warning
+                self.file(path, "one")
+                self.assertEqual(self.warnings(), {})
+                os.unlink(f"{self.t}/root{path}")
+                self.assertEqual(self.warnings(), {f"phone_invariants:file:{name}:gone": "warn"})
+                self.assertNotIn("someone", self.out + self.log("latest.txt") + self.state("baseline.json"))
+
+    def test_key_file_that_appears_later(self):
+        self.assertEqual(self.warnings(), {})
+        self.file("/root/.ssh/authorized_keys", "key")
+        self.assertEqual([k.rsplit(":", 1)[0] for k in self.warnings()], ["phone_invariants:file:/root/.ssh/authorized_keys"])
+
+    def test_a_pipe_does_not_stop_it(self):
+        p = f"{self.t}/root/home/someone/.ssh"
+        os.makedirs(p)
+        os.mkfifo(f"{p}/authorized_keys")
+        self.assertEqual(self.warnings(), {})
+
+    def test_named_user(self):
+        self.env["NEXUS_AUDIT_USER"] = "guest"
+        self.file("/etc/passwd", "someone:x:1000:1000::/home/someone:/bin/bash\nguest:x:1001:1001::/srv/guest:/bin/bash\n")
+        self.file("/srv/guest/.ssh/authorized_keys", "one")
+        self.check()
+        self.file("/srv/guest/.ssh/authorized_keys", "two")
+        self.assertEqual(len(self.warnings()), 1)
+        self.assertIn("--machine=guest@.host", self.notes()[0])
+
+    def test_damaged_baseline(self):
+        self.check()
+        for text in ("{", "[]", '{"suid": 1}'):
+            with open(f"{self.t}/state/baseline.json", "w") as f:
+                f.write(text)
+            self.assertEqual(self.warnings(), {"phone_invariants:baseline": "warn"})
+            self.assertEqual(self.warnings(), {})
+
+    # old screen system
+    def test_xwayland(self):
+        self.reply("hyprctl", json.dumps([{"class": "steam", "title": "private words", "xwayland": True}, {"class": "foot", "title": "t", "xwayland": False}]))
+        self.check()
+        self.assertEqual(self.status("xwayland"), "skipped_no_session")
+        self.assertNotIn("hyprctl", [c[0] for c in self.calls])
+        self.file("/run/user/1000/hypr/abc_1/.socket.sock", "")
+        f = self.check()["xwayland:clients"]
+        self.assertEqual((f["severity"], f["detail"].split(".")[0]), ("info", "steam"))
+        self.assertNotIn("private words", self.out)
+        self.reply("hyprctl", "no answer", 1)
+        self.check()
+        self.assertEqual(self.status("xwayland"), "skipped_no_session")
+
+    # journal
+    def test_journal(self):
+        journal = "/var/log/journal/0123456789abcdef0123456789abcdef"
+        self.assertEqual(self.check()["journal_verify:unsealed"]["severity"], "info")
+        self.assertEqual(self.status("journal_verify"), "unsealed")
+        self.file(f"{journal}/fss", "")
+        self.assertNotIn("journal_verify:unsealed", self.check())
+        self.assertEqual(self.status("journal_verify"), "ok")
+        self.reply("journalctl", "", 1, f"{journal}/system.journal: File corruption detected at {journal}/system.journal:9 (of 99 bytes, 1%).\nFAIL: {journal}/system.journal (Bad message)\n")
+        self.assertEqual(self.warnings(), {"journal_verify:corrupt": "warn"})
+        self.assertEqual(self.status("journal_verify"), "corrupt")
+        self.assertNotIn("0123456789abcdef", self.out)
+        self.reply("journalctl", "", 1, f"FAIL: {journal}/system@1.journal~ (Bad message)\n")
+        self.assertEqual(self.warnings(), {})  # journald itself put it aside
+        self.assertEqual(self.status("journal_verify"), "ok")
+        self.reply("journalctl", "", 1, "Failed to open files: Permission denied\n")
+        self.assertEqual(self.warnings(), {})
+        self.assertEqual(self.status("journal_verify"), "error")
+
+    # known weaknesses
+    def cve(self, *args):
+        found = {k.split(":", 1)[1]: f["severity"] for k, f in self.check(*args).items() if k.startswith("online_cve")}
+        return self.status("online_cve"), found
+
+    def test_cve_matching(self):
+        self.issues([
+            issue(name="AVG-1"), issue(name="AVG-2", severity="Critical", fixed="3.0.1-1"),
+            issue(name="AVG-3", fixed="3.0.0-1"), issue(name="AVG-4", fixed="2.9-1"), issue(name="AVG-5", fixed="1:1.0-1"),
+            issue(name="AVG-6", severity="Medium"), issue(name="AVG-7", status="Fixed"), issue(name="AVG-8", status="Not affected"),
+            issue(name="AVG-9", packages=["firefox"]), issue(name="AVG-10", packages=["firefox", "vim"]), "nonsense", {"status": "Vulnerable"}])
+        self.assertEqual(self.cve(), ("ok", {"AVG-1": "warn", "AVG-2": "high", "AVG-5": "warn", "AVG-10": "warn"}))
+        found = {f["id"]: f for f in self.report["findings"]}
+        self.assertIn("CVE-2026-1234", found["online_cve:AVG-1"]["detail"])
+        self.assertIn("3.0.1-1", found["online_cve:AVG-2"]["detail"])
+        self.assertIn("Arch Linux ARM", found["online_cve:AVG-1"]["detail"])
+        self.assertEqual(found["online_cve:AVG-10"]["title"], "Known weakness in vim")
+
+    def test_cve_only_on_free_wifi(self):
+        self.issues([issue()])
+        self.assertEqual(self.cve()[0], "ok")
+        self.assertEqual(self.cve("--offline")[0], "skipped_offline")
+        self.assertNotIn("nmcli", [c[0] for c in self.calls])
+        for key, value in (("nmcli -g connection.metered", "yes\n"), ("nmcli -g connection.metered", "1\n"), ("nmcli -g connection.metered", "3\n"),
+                           ("nmcli -g GENERAL.METERED", "yes (guessed)\n"), ("nmcli -t", ""), ("nmcli -t", WIFI.replace(":connected:", ":disconnected:")),
+                           ("nmcli -t", "wwan0:gsm:connected:1\nusb0:ethernet:connected:2\n")):
+            with self.subTest(key=key, value=value):
+                old = self.say[key]
+                self.reply(key, value)
+                self.assertEqual(self.cve(), ("skipped_network", {}))
+                self.say[key] = old
+        self.reply("nmcli -g connection.metered", "", 1)
+        self.assertEqual(self.cve()[0], "skipped_network")
+        os.unlink(f"{self.t}/bin/nmcli")
+        self.assertEqual(self.cve()[0], "skipped_network")
+
+    def test_cve_failures_leave_the_rest(self):
+        self.file("/usr/bin/evil", "x", 0o4755)
+        self.unowned = ["/usr/bin/evil"]
+        for text in ("<html>", '{"a": 1}', "[" + " " * (5 << 20) + "]"):
+            self.issues(text)
+            self.assertEqual(self.cve(), ("fetch_error", {}))
+            self.assertIn("suid_sgid:unowned:/usr/bin/evil", {f["id"] for f in self.report["findings"]})
+        self.env["NEXUS_AUDIT_CVE_URL"] = f"file://{self.t}/nothing"
+        self.assertEqual(self.cve(), ("fetch_error", {}))
+
+    def test_one_broken_check_leaves_the_rest(self):
+        os.unlink(f"{self.t}/bin/ss")
+        os.unlink(f"{self.t}/root/etc/pacman.conf")
+        self.file("/usr/bin/evil", "x", 0o4755)
+        self.unowned = ["/usr/bin/evil"]
+        self.assertEqual(self.warnings(), {"suid_sgid:unowned:/usr/bin/evil": "high"})
+        self.assertEqual((self.status("listening_sockets"), self.status("pacman_hygiene")), ("error", "error"))
+
+
+class Running(Phone):
+    def power(self, name, kind, online):
+        os.makedirs(f"{self.t}/power/{name}", exist_ok=True)
+        for f, v in (("type", kind), ("online", online)):
+            with open(f"{self.t}/power/{name}/{f}", "w") as out:
+                out.write(f"{v}\n")
+
+    def quiet(self, *args):
+        self.start(*args)
+        self.assertEqual((self.out, self.calls), ("", []))
+
+    def test_only_while_charging(self):
+        self.quiet("--if-charging")
+        self.power("battery", "Battery", 1)
+        self.power("usb", "USB", 0)
+        self.quiet("--if-charging")
+        self.assertFalse(os.path.exists(f"{self.t}/log") or os.path.exists(f"{self.t}/state"))
+        self.start("--if-charging", "--now")
+        self.assertIn("Security check", self.out)
+        self.power("usb", "USB", 1)
+        self.start("--if-charging")
+        self.assertIn("Security check", self.out)
+
+    def test_max_age(self):
+        self.start("--max-age", "1000")
+        self.assertLess(abs(time.time() - int(self.state("last-run.ts"))), 30)
+        self.quiet("--max-age", "1000")
+        for args in ((), ("--max-age", "0"), ("--max-age", "1000", "--now")):
+            self.start(*args)
+            self.assertIn("Security check", self.out)
+        for stamp in (time.time() - 2000, time.time() + 9999, "x"):  # old, a wrong clock, damaged
+            with open(f"{self.t}/state/last-run.ts", "w") as f:
+                f.write(str(stamp))
+            self.start("--max-age", "1000")
+            self.assertIn("Security check", self.out)
+
+    def test_no_save(self):
+        self.start("--no-save")
+        self.assertFalse(os.path.exists(f"{self.t}/log") or os.path.exists(f"{self.t}/state"))
+
+    def test_folders_as_options(self):
+        self.start("--state-dir", f"{self.t}/s2", "--log-dir", f"{self.t}/l2", "--root", f"{self.t}/root")
+        self.assertTrue(os.path.exists(f"{self.t}/s2/last-run.ts") and os.path.exists(f"{self.t}/l2/latest.txt"))
+        self.assertFalse(os.path.exists(f"{self.t}/log") or os.path.exists(f"{self.t}/state"))
+
+    def test_files(self):
+        self.reply("ss", 'tcp LISTEN 0 1 *:99 *:* users:(("x",pid=1,fd=3))\n')
+        self.check("--no-notify")
+        self.assertEqual(json.loads(self.log("latest.json")), self.report)
+        self.assertEqual(set(self.report), {"timestamp", "summary", "checks", "findings"})
+        self.assertEqual(self.report["summary"], {"crit": 0, "high": 0, "warn": 1, "info": 1})
+        for f in self.report["findings"]:
+            self.assertEqual(set(f), {"id", "severity", "check", "title", "detail"})
+        self.assertRegex(self.log("latest.txt"), r"(?s)^Security check, .*\n1 warning, 1 note\.\n\n\[warn\] x can be reached")
+        for d in ("log", "state"):
+            self.assertEqual(stat.S_IMODE(os.stat(f"{self.t}/{d}").st_mode), 0o750)
+            for n in os.listdir(f"{self.t}/{d}"):
+                self.assertFalse(n.startswith("."), n)
+                self.assertEqual(stat.S_IMODE(os.stat(f"{self.t}/{d}/{n}").st_mode), 0o640, n)
+        self.assertEqual(sorted(os.listdir(f"{self.t}/state")), ["baseline.json", "last-run.ts", "last-warnings.json"])
+
+    def test_seven_reports_stay(self):
+        os.mkdir(f"{self.t}/log")
+        for n in [f"audit-2020-01-{d:02}.json" for d in range(1, 11)] + ["audit-mine.json", "notes.txt"]:
+            open(f"{self.t}/log/{n}", "w").close()
+        self.start()
+        names = sorted(os.listdir(f"{self.t}/log"))
+        dated = [n for n in names if re.fullmatch(r"audit-\d.*", n)]
+        self.assertEqual(dated[:-1], [f"audit-2020-01-{d:02}.json" for d in range(5, 11)])
+        self.assertRegex(dated[-1], time.strftime(r"^audit-%Y-"))
+        self.assertTrue({"audit-mine.json", "notes.txt", "latest.json", "latest.txt"} < set(names))
+
+    def test_a_place_it_cannot_write_to(self):
+        os.mkdir(f"{self.t}/log", 0o500)
+        self.addCleanup(os.chmod, f"{self.t}/log", 0o700)
+        if os.access(f"{self.t}/log", os.W_OK):
+            self.skipTest("the administrator may write everywhere")
+        r = self.start(code=1)
+        self.assertIn("could not be saved", r.stderr)
+        self.assertFalse(os.path.exists(f"{self.t}/state/last-run.ts"))
+
+    # notifications
+    def listen(self, *ports):
+        self.reply("ss", "".join(f'tcp LISTEN 0 1 *:{p} *:* users:(("x",pid=1,fd=3))\n' for p in ports))
+
+    def told(self):
+        return json.loads(self.state("last-warnings.json"))
+
+    def test_only_new_warnings_are_told(self):
+        self.start()
+        self.assertEqual(self.notes(), [])  # notes alone are no news
+        self.listen(1, 2, 3, 4)
+        self.start()
+        (c,) = self.notes()
+        i = c.index("--")
+        self.assertEqual(sorted(c[1:i]), sorted(["--quiet", "--wait", "--collect", "--expand-environment=no", "--machine=someone@.host", "--user"]))
+        self.assertEqual((c[i + 1], c[-3], c[-2]), ("notify-send", "--", "4 new security warnings"))
+        self.assertEqual(len(c[-1].splitlines()), 4)
+        self.assertIn("normal", c)
+        self.start()
+        self.assertEqual(self.notes(), [])
+        self.listen(1, 2, 3, 4, 5)
+        self.start()
+        self.assertEqual([c[-2] for c in self.notes()], ["One new security warning"])
+        self.listen()
+        self.start()
+        self.assertEqual((self.notes(), self.told()), ([], []))
+        self.listen(1)
+        self.start()
+        self.assertEqual(len(self.notes()), 1)  # it went away and came back
+
+    def test_critical_is_urgent(self):
+        os.makedirs(f"{self.t}/root/dev/disk/by-partlabel")
+        os.symlink("../../sdx", f"{self.t}/root/dev/disk/by-partlabel/fsg")
+        self.file("/sys/class/block/sdx/ro", "0\n")
+        self.start()
+        self.assertIn("critical", self.notes()[0])
+
+    def test_untold_warnings_are_told_later(self):
+        self.listen(1)
+        self.start("--no-notify")
+        self.assertEqual((self.notes(), self.told()), ([], []))
+        self.reply("systemd-run", "", 1)  # nobody is logged in
+        self.start()
+        self.assertEqual((len(self.notes()), self.told()), (1, []))
+        self.reply("systemd-run", "")
+        self.start()
+        self.assertEqual((len(self.notes()), self.told()), (1, ["listening_sockets:tcp:1:x"]))
+        self.start("--no-notify")
+        self.assertEqual(self.told(), ["listening_sockets:tcp:1:x"])
+        os.unlink(f"{self.t}/bin/systemd-run")
+        self.listen(1, 2)
+        self.start()
+
+    def test_a_skipped_check_does_not_repeat_itself(self):
+        self.issues([issue()])
+        self.start()
+        self.assertEqual(len(self.notes()), 1)
+        self.start("--offline")
+        self.assertEqual((self.notes(), self.told()), ([], ["online_cve:AVG-1"]))
+        self.start()
+        self.assertEqual(self.notes(), [])
+        self.issues([])
+        self.start()
+        self.assertEqual(self.told(), [])
+
+
+class Parts(unittest.TestCase):
+    """Pieces that need no made-up phone."""
+    @classmethod
+    def setUpClass(cls):
+        loader = importlib.machinery.SourceFileLoader("sec_audit", TOOL)
+        cls.m = importlib.util.module_from_spec(importlib.util.spec_from_loader("sec_audit", loader))
+        loader.exec_module(cls.m)
+
+    def test_half_written_files_never_show(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.m.write(t, "a", "old")
+            with mock.patch.object(self.m.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+                self.m.write(t, "a", "new")
+            self.assertEqual(os.listdir(t), ["a"])
+            with open(f"{t}/a") as f:
+                self.assertEqual(f.read(), "old")
+
+    def test_devices_are_not_even_opened(self):
+        with mock.patch.object(self.m.os, "open", side_effect=AssertionError):
+            self.assertEqual(self.m.fingerprint("/dev/null"), "not a file")
+
+    def test_a_secure_page_may_not_send_us_to_an_open_one(self):
+        import urllib.request
+        handler = []
+        with mock.patch.object(urllib.request, "build_opener", side_effect=lambda h: handler.append(h())), contextlib.suppress(AttributeError):
+            self.m.fetch("https://a.example/x")
+        ask = urllib.request.Request("https://a.example/x")
+        with self.assertRaises(ValueError):
+            handler[0].redirect_request(ask, None, 302, "", {}, "http://a.example/y")
+        self.assertEqual(handler[0].redirect_request(ask, None, 302, "", {}, "https://a.example/y").full_url, "https://a.example/y")
+        self.assertTrue(self.m.CVE_URL.startswith("https://"))
+
+    def test_slow_download_ends(self):
+        import urllib.request
+        page = mock.MagicMock()
+        page.__enter__.return_value.read.side_effect = lambda n: b" "
+        opener = mock.Mock(**{"open.return_value": page})
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener), mock.patch.object(self.m, "CVE_SECONDS", 0.05), self.assertRaises(ValueError):
+            self.m.fetch("https://a.example/x")
+        self.assertEqual(opener.open.call_args.kwargs, {"timeout": 10})
+
+    def test_units(self):
+        def settings(name):
+            with open(f"{UNITS}/{name}") as f:
+                return [x.strip() for x in f if x.strip() and x[0] not in "#["]
+        timer, service = settings("nexus-sec-audit.timer"), settings("nexus-sec-audit.service")
+        for x in ("OnCalendar=daily", "RandomizedDelaySec=30m", "Persistent=false", "WakeSystem=false", "WantedBy=timers.target"):
+            self.assertIn(x, timer)
+        for x in ("Type=oneshot", "ConditionACPower=true", "ExecStart=/usr/bin/python3 -I /usr/bin/nexus-sec-audit --if-charging --max-age 82800",
+                  "Nice=15", "CPUWeight=10", "IOSchedulingClass=idle", "MemoryMax=128M", "StateDirectory=nexus-sec-audit", "LogsDirectory=nexus-sec-audit",
+                  "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=yes", "ProtectClock=yes", "ProtectHostname=yes",
+                  "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes"):
+            self.assertIn(x, service)
+        with open(f"{HERE}/PKGBUILD") as f:
+            recipe = f.read()
+        self.assertIn('ln -s ../nexus-sec-audit.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/"', recipe)
+        self.assertRegex(recipe, r"install -d .*timers\.target\.wants")
+        self.assertEqual(stat.S_IMODE(os.stat(TOOL).st_mode), 0o755)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "no systemd-analyze")
+    def test_systemd_understands_the_units(self):
+        with tempfile.TemporaryDirectory() as t:
+            for n in ("service", "timer"):  # where the program is not installed, point to ours
+                with open(f"{UNITS}/nexus-sec-audit.{n}") as f, open(f"{t}/nexus-sec-audit.{n}", "w") as out:
+                    out.write(f.read().replace("/usr/bin/nexus-sec-audit", TOOL))
+            r = subprocess.run(["systemd-analyze", "verify", "--man=no", "--generators=no", "--recursive-errors=no", f"{t}/nexus-sec-audit.service", f"{t}/nexus-sec-audit.timer"],
+                               capture_output=True, text=True, env={"PATH": "/usr/bin", "LC_ALL": "C"})
+        self.assertEqual((r.returncode, [x for x in (r.stdout + r.stderr).splitlines() if "nexus-sec-audit" in x]), (0, []))
+
+    def test_our_own_checker_accepts_the_files(self):
+        checker = f"{HERE}/../nexus-check"
+        if not os.path.isdir(checker):
+            self.skipTest("nexus-check is not next to this package")
+        sys.path.insert(0, checker)
+        from nexuscheck import files
+        root = f"{HERE}/root"
+        for p in (TOOL, PULSE, f"{UNITS}/nexus-sec-audit.service", f"{UNITS}/nexus-sec-audit.timer"):
+            self.assertEqual([x for x in files.one(p[len(root):], root=root, repair=False) if x[0] == "FAIL"], [], p)
+
+    @unittest.skipUnless(shutil.which("spa-json-dump"), "no spa-json-dump")
+    def test_programs_may_not_load_sound_modules(self):
+        r = subprocess.run(["spa-json-dump", PULSE], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), {"pulse.properties": {"pulse.allow-module-loading": False}})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Security check (reads only, changes nothing)
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/bin/nexus-sec-audit --if-charging --max-age 82800
+TimeoutStartSec=20min
+Nice=15
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=128M
+StateDirectory=nexus-sec-audit
+StateDirectoryMode=0750
+LogsDirectory=nexus-sec-audit
+LogsDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes

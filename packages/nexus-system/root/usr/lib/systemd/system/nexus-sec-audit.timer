@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Daily security check while charging
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+# Never wake the phone for it, and never catch up after a start
+Persistent=false
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

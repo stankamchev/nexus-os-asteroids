@@ -17,8 +17,9 @@ package() {
   cd "$startdir"
   cp -a --no-preserve=ownership root/. "$pkgdir/"
   chmod 750 "$pkgdir/etc/sudoers.d"
-  install -d "$pkgdir"/usr/lib/systemd/system/{multi-user.target.wants,power-profiles-daemon.service.wants} "$pkgdir/etc/systemd/system"
+  install -d "$pkgdir"/usr/lib/systemd/system/{multi-user.target.wants,timers.target.wants,power-profiles-daemon.service.wants} "$pkgdir/etc/systemd/system"
   ln -s ../nexus-nfc-open.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
+  ln -s ../nexus-sec-audit.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/"
   ln -s ../nexus-power-profile.service "$pkgdir/usr/lib/systemd/system/power-profiles-daemon.service.wants/"
   # Arch's cleanup removes every kernel module folder that no package owns.
   # This phone's kernel is installed by hand, so it must never run.
