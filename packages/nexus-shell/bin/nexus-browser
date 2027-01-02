@@ -4,7 +4,10 @@
 # In the sandbox if nexus-system has one; NEXUS_NO_SANDBOX=1 opens it without.
 for b in brave chromium; do
   command -v "$b" >/dev/null || continue
-  [ "${NEXUS_NO_SANDBOX:-0}" != 1 ] && command -v nexus-sandbox >/dev/null && exec nexus-sandbox --profile "$b" -- "$b" "$@"
-  exec "$b" "$@"
+  if [ "${NEXUS_NO_SANDBOX:-0}" = 1 ] || ! command -v nexus-sandbox >/dev/null; then exec "$b" "$@"; fi
+  nexus-sandbox --profile "$b" -- "$b" "$@"; rc=$?
+  # 75: the browser is open outside the sandbox, with the same profile. Never start it without the sandbox instead.
+  [ $rc = 75 ] && nexus-ipc toast "CLOSE BROWSER FIRST"
+  exit $rc
 done
 nexus-ipc toast "NO BROWSER INSTALLED"; exit 1

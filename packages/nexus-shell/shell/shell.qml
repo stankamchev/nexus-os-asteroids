@@ -211,7 +211,7 @@ ShellRoot {
       notes: root.notes
       dock: [
         { name: "Phone", code: 0xF03F2, app: root.pick(["org.omamobile.phone", "org.gnome.calls"]) },
-        { name: "Browser", code: 0xF059F, app: root.pick(["brave-browser", "chromium", "firefox"]) },
+        { name: "Browser", code: 0xF059F, app: root.pick(["nexus-browser", "brave-browser", "chromium", "firefox"]) },
         { name: "Camera", code: 0xF0D5D, app: root.pick(["omacam"]) },
         { name: "Files", code: 0xF0256, app: root.pick(["nexus-files", "org.gnome.nautilus"]) }
       ]
