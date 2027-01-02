@@ -125,6 +125,9 @@ grep -q 'ECHO_UNIT = "nexus-asteroids-echo-cancel.service"' asteroids-call-audio
 grep -q 'org.mobian_project.CallAudio' asteroids-call-audio
 python3 -B test/call-audio.py
 grep -q 'ims_link_up' nexus-asteroids-ims-sleep
+# Camera memory: for the video group and the person at the screen, not for everybody
+[ "$(grep -cE '^(SUBSYSTEM=="dma_heap"|KERNEL=="udmabuf"), GROUP="video", MODE="0660", TAG\+="uaccess"$' 60-asteroids-dma-heap.rules)" = 2 ]
+if grep -q '0666' 60-asteroids-dma-heap.rules; then echo 'FAIL: camera memory open to everybody'; exit 1; fi
 
 # Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)
 if [ "$(uname -m)" = "aarch64" ] && command -v gcc >/dev/null 2>&1; then
