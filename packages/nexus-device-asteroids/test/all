@@ -117,6 +117,7 @@ grep -q "TX SMIC MUX0' SWR_MIC4" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 ! grep -q 'PlaybackMixerElem' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 grep -q 'priority.session = 1900' echo-cancel.conf
 grep -q 'alsa_input.platform-sound.HiFi__Mic__source' echo-cancel.conf
+python3 -B test/echo-cancel.py
 # The filter opens the microphone with every sound: never for good, only in a call.
 ! grep -q 'pipewire.conf.d' PKGBUILD
 ! grep -q 'WantedBy=' nexus-asteroids-echo-cancel.service
